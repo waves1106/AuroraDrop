@@ -1,6 +1,6 @@
 # Architecture Overview
 
-English · [简体中文](ARCHITECTURE.zh-CN.md) · [Back to README](../README.en.md) · [How it works](HOW-IT-WORKS.md)
+English · [简体中文](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/ARCHITECTURE.zh-CN.md) · [Back to README](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/README.en.md) · [How it works](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/HOW-IT-WORKS.md)
 
 The diagram below shows all four layers of nekodrop on Windows: nearby devices across five sharing protocols, the user-mode client and rule-based relay, the virtual interfaces and system service, and the four user-mode radio backends driving the built-in Wi-Fi hardware through a UMDF register proxy.
 
@@ -83,4 +83,4 @@ flowchart TB
 3. **Virtual Interfaces & System Service:** `awdld` exposes `awdl0` (Wintun IPv6) for AirDrop; MTA, LocalSend, Quick Share and Huawei Share LAN traffic bridges through the `"nekodrop"` TAP adapter in Concurrent mode or uses native Windows Wi-Fi/Ethernet in On-Demand/wired setups; `NekoDropService` handles `CardCatalog` matching, mode switching, Wi-Fi management, and recovery watchdogs.
 4. **User-Mode Radio Drivers & Hardware:** `winawdl_regproxy` (UMDF) maps PCIe/CNVi registers and interrupts into the user-mode radio process with no custom kernel driver on the default path, powering four user-mode backends across Intel, MediaTek, and Realtek cards. The Realtek backend does AirDrop only (monitor and inject) and offers no MAC 1 station. The repo also holds a shelved WiFiCx kernel driver (`kdriver/`, test signing, installed separately) that is not on the default path.
 
-For deeper internals, see [How it works](HOW-IT-WORKS.md), [Design notes](DESIGN.md), and [Client & service](CLIENT.md).
+For deeper internals, see [How it works](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/HOW-IT-WORKS.md), [Design notes](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/DESIGN.md), and [Client & service](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/CLIENT.md).

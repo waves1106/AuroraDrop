@@ -16,7 +16,7 @@ The root GPL v2 license is preserved from nekodrop v2.6.0. Application headers i
 | Firmware | Exact downloads and hashes in scripts/fetch-deps.ps1 | Intel, MediaTek and Realtek redistribution terms; not covered by the root license |
 | Wintun | [Official prebuilt license](https://www.wintun.net/) | Unmodified supported DLL under its specific binary license, distinct from GPL source |
 | TAP-Windows6 | [OpenVPN source](https://github.com/OpenVPN/tap-windows6) | GPL-2.0; exact reused installer/source mapping remains a release gate |
-| CoreJ2K / CoreJ2K.Windows | NuGet 2.4.2.112 | Retain package license notices and image-codec attribution |
+| CoreJ2K / CoreJ2K.Windows | NuGet 2.4.2.112 | BSD-3-Clause; retain package notices and image-codec attribution |
 | .NET / WindowsDesktop / Microsoft.Extensions / CsWinRT | Project/NuGet metadata | Microsoft project licenses, including MIT and SDK-specific grants |
 | Python | CPython 3.12.8 | PSF license and original notices |
 | cryptography / cffi / pycparser and other worker dependencies | Adjacent distribution metadata | Preserve package and transitive license texts in binary distributions |

@@ -2,14 +2,14 @@
 
 nekodrop drives the Wi-Fi chip itself, from user mode, so every chip family
 needs its own driver. Today that is the Intel 22000 / AX210 family, ported from
-ForbiddenItlwm's `hal_iwx` (see the table in [Supported cards](CARDS.md#supported-hardware)).
+ForbiddenItlwm's `hal_iwx` (see the table in [Supported cards](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/CARDS.md#supported-hardware)).
 This note records what it would take to support other cards, and why the first
 step is only better detection in the diagnostic report.
 
 ## Which card do I have?
 
 Run the diagnostic report (Start menu → *nekodrop - diagnostic report*). On a
-PC without nekodrop, download [`installer/report.ps1`](../installer/report.ps1)
+PC without nekodrop, download [`installer/report.ps1`](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/installer/report.ps1)
 and run `powershell -ExecutionPolicy Bypass -File report.ps1`; it needs no
 nekodrop install. Without a supported card, its *Summary* names the card it
 found and its *Wi-Fi card* section lists every wireless card with its PCI ID
@@ -19,7 +19,7 @@ medium is native 802.11, known Wi-Fi chip IDs (which also finds a card that is
 disabled or has no driver), and adapter names. Ethernet chips from the same
 vendors (Realtek `10EC:8168`, Intel `8086:15xx`) are never listed.
 
-Please post that report in an [issue](../../../issues) if you want your card
+Please post that report in an [issue](https://github.com/zheznanohana/nekodrop/issues) if you want your card
 supported: real device IDs from real machines decide what comes next.
 
 `report.ps1 -SelfTest` checks the classification against made-up IDs without
