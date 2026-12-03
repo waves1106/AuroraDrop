@@ -1,0 +1,14 @@
+/third_party/
+/build/
+/driver/regproxy/build/
+/.claude/*
+!/.claude/skills/
+/app/*/bin/
+/app/*/obj/
+
+__pycache__/
+*.pyc
+
+/.local-tools/
+/scripts/*.local.ps1
+/local-assets/

@@ -1,0 +1,24 @@
+{
+  "Engine": "Aurora Intelligence Glow / 3",
+  "IntelligenceGlow": {
+    "Mode": "AuroraRefined",
+    "Preset": "Subtle",
+    "Width": 40,
+    "Rim": 0.42,
+    "Band": 1,
+    "Inward": 0.7,
+    "Flow": 0.5,
+    "Breathing": 1,
+    "Perturbation": 1,
+    "Burst": 0.85,
+    "ActivationSeconds": 0.88,
+    "Settlement": 1.3,
+    "DissolveSeconds": 0.85,
+    "Radius": 10
+  },
+  "Direction": "LeftToRight",
+  "Opacity": 0.94,
+  "Brightness": 0.85,
+  "Speed": 1,
+  "Glow": 1
+}

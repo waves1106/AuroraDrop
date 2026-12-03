@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AuroraNativeOutput Condition="'$(AuroraNativeOutput)' == ''">../../build/spectral</AuroraNativeOutput>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>nekodrop</AssemblyName>
+    <RootNamespace>NekoDrop</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>AuroraDrop</Product>
+    <Description>AuroraDrop — Based on nekodrop</Description>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>../assets/auroradrop.ico</ApplicationIcon>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <SatelliteResourceLanguages>zh-Hans;zh-Hant;en;fr;es;ko;ja</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(AuroraNativeOutput)/Spectral.*.cso" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(AuroraNativeOutput)/AuroraSpectral.dll" Link="AuroraSpectral.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../spectral/Spectral.hlsl" Link="Spectral.hlsl" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../spectral/Phase02Legacy.hlsli" Link="Phase02Legacy.hlsli" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
+    <PackageReference Include="CoreJ2K" Version="2.4.2.112" />
+    <PackageReference Include="CoreJ2K.Windows" Version="2.4.2.112" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+</Project>

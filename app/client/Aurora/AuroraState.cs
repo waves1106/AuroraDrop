@@ -1,0 +1,163 @@
+﻿// SPDX-License-Identifier: GPL-2.0-only
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace NekoDrop.Aurora;
+
+public enum TaskPhase { Idle, IncomingRequest, AwaitingAcceptance, Preparing, Transferring, Completed, Rejected, Cancelled, Failed }
+public enum UiPhase { Hidden, ReceiveEntering, ReceiveRequest, ReceiveProgress, ReceiveCompleted, SendOrb, SendFileSelection, SendReady, SendWaiting, SendExpanding, SendCompleted, Dismissing }
+public sealed class AuroraOptions
+{
+    public int SchemaVersion { get; set; }=6;
+    public SymphonyOptions Symphony { get; set; }=new();
+    public SpectralOptions Spectral { get; set; } = new();
+    public IntelligenceGlowOptions IntelligenceGlow { get; set; } = new();
+    public bool Enabled { get; set; } = true;
+    public bool ReceiveAnimation { get; set; } = true;
+    public bool SendAnimation { get; set; } = true;
+    public bool NotifyHiddenCompletion { get; set; }
+    public string FullScreenPolicy { get; set; } = "Allow";
+    public string Direction { get; set; } = "LeftToRight";
+    public double Brightness { get; set; } = .85;
+    public double Opacity { get; set; } = .94;
+    public double Speed { get; set; } = 1;
+    public double Glow { get; set; } = 1;
+    public bool ReducedMotion { get; set; }
+    public bool EnergySaver { get; set; }
+    public string Monitor { get; set; } = "Active";
+    public bool DoubleClickHide { get; set; } = true;
+    public bool ClickDismiss { get; set; } = true;
+    public bool Sound { get; set; } = true;
+    public double Volume { get; set; } = .65;
+    public string SoundPath { get; set; } = LocalSoundPath;
+    public static string LocalSoundPath
+    {
+        get { try { using var doc=JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"aurora.local.json"))); return doc.RootElement.GetProperty("soundPath").GetString() ?? PersonalDefaultSound; } catch(Exception) { return PersonalDefaultSound; } }
+    }
+    public static string PersonalDefaultSound => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AuroraDrop","Sounds","AuroraResonance.mp3");
+    public string SendKey { get; set; } = "Ctrl+Alt+Shift+D";
+    public string AcceptKey { get; set; } = "Ctrl+Alt+Shift+A";
+    public string RejectKey { get; set; } = "Ctrl+Alt+Shift+R";
+    public string HideKey { get; set; } = "Ctrl+Alt+Shift+H";
+    public string RestoreKey { get; set; } = "Ctrl+Alt+Shift+P";
+    public static string ConfigPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AuroraDrop", "aurora.json");
+    public static AuroraOptions Load(string? path=null)
+    {
+        try { var o=JsonSerializer.Deserialize<AuroraOptions>(File.ReadAllText(path??ConfigPath)) ?? new();if(string.IsNullOrWhiteSpace(o.SoundPath)&&File.Exists(PersonalDefaultSound))o.SoundPath=PersonalDefaultSound;o.Symphony??=new();o.Symphony.Validate();VisualParameters.Validate(o);return o; }
+        catch (Exception) { return new(); }
+    }
+    public void Save(string? path=null)
+    {
+        path=Path.GetFullPath(path??ConfigPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (File.Exists(path)) File.Copy(path, path + "." + DateTime.UtcNow.Ticks + ".bak");
+        File.WriteAllText(path, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+    }
+}
+public sealed class AuroraTask
+{
+    public required string Id { get; init; }
+    public bool Receive { get; init; }
+    public string Peer { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string Folder { get; set; } = "";
+    public string Error { get; set; } = "";
+    public TaskPhase Phase { get; set; }
+    public bool Hidden { get; set; }
+    public bool ArrivalSignalled { get; set; }
+    public bool RequestSeen { get; set; }
+    public bool EntryPresented { get; set; }
+    public double CompletedAt { get; set; }
+    public SymphonyTimeline? CompletionFeedback { get; set; }
+    public bool Answered { get; set; }
+    public double Done { get; set; }
+    public double Total { get; set; }
+    public double? Rate { get; set; }
+    public long LastTick { get; set; } = Stopwatch.GetTimestamp();
+    public double LastBytes { get; set; }
+    public bool Terminal => Phase is TaskPhase.Completed or TaskPhase.Rejected or TaskPhase.Cancelled or TaskPhase.Failed;
+    public void Sample(double done, double total)
+    {
+        var now = Stopwatch.GetTimestamp();
+        var seconds = (now - LastTick) / (double)Stopwatch.Frequency;
+        if (done < LastBytes) { LastBytes = done; LastTick = now; Rate = null; }
+        else if (seconds >= .25)
+        {
+            var rate = (done - LastBytes) / seconds;
+            Rate = Rate is { } old ? old * .65 + rate * .35 : rate;
+            LastBytes = done; LastTick = now;
+        }
+        Done = done; Total = total;
+    }
+    public string Detail => Phase == TaskPhase.Transferring
+        ? $"{Size(Done)} / {(Total > 0 ? Size(Total) : "大小未知")}  ·  {(Rate is > 0 ? Size(Rate.Value) + "/s" : "测速中")}  ·  {(Rate is > 0 && Total >= Done ? TimeSpan.FromSeconds(Math.Min(864000, (Total-Done)/Rate.Value)).ToString(@"hh\:mm\:ss") : "剩余时间未知")}" : Phase switch
+        { TaskPhase.IncomingRequest => "请求接收文件", TaskPhase.AwaitingAcceptance => "等待对方接受", TaskPhase.Completed => "已完成 · " + Folder, TaskPhase.Preparing => "正在准备", TaskPhase.Rejected => Receive ? "已拒绝" : "对方已拒绝", TaskPhase.Cancelled => "已取消", TaskPhase.Failed => "传输失败 · " + Error, _ => "" };
+    public static string Size(double n) => n >= 1073741824 ? $"{n/1073741824:0.0} GiB" : n >= 1048576 ? $"{n/1048576:0.0} MiB" : n >= 1024 ? $"{n/1024:0.0} KiB" : $"{n:0} B";
+}
+/// <summary>Only real engine events enter here in production. UI visibility has no engine side effects.</summary>
+public sealed class AuroraCoreAdapter
+{
+    public Dictionary<string, AuroraTask> Tasks { get; } = new(StringComparer.Ordinal);
+    public event Action<AuroraTask>? Changed;
+    public event Action<AuroraTask>? Received;
+    public event Action<AuroraTask>? Completed;
+    public event Action<AuroraTask>? Activated;
+    static string S(JsonObject o, string k) => (string?)o[k] ?? "";
+    static double N(JsonObject o, string k) => double.TryParse(o[k]?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) ? Math.Max(0,n) : 0;
+    public void StartSend(string id, string peer, IEnumerable<string> files)
+    {
+        var t = new AuroraTask { Id=id, Peer=peer, Receive=false, Summary=string.Join(" · ", files.Select(Path.GetFileName)), Phase=TaskPhase.AwaitingAcceptance };
+        Tasks[id] = t; Changed?.Invoke(t);
+    }
+    public bool Answer(string id, bool accept)
+    {
+        if (!Tasks.TryGetValue(id, out var t) || t.Phase != TaskPhase.IncomingRequest || t.Answered) return false;
+        t.Answered=true; t.Phase=accept ? TaskPhase.Preparing : TaskPhase.Rejected; Changed?.Invoke(t); return true;
+    }
+    public void Feed(JsonObject o, bool autoAccepted = false)
+    {
+        var ev=S(o,"event"); var id=S(o,"id");
+        if (id.Length == 0 || ev is not ("asked" or "incoming" or "stored" or "lost" or "send")) return;
+        if (!Tasks.TryGetValue(id,out var t))
+        {
+            if (ev == "send") return;
+            t=new AuroraTask { Id=id, Receive=true }; Tasks.Add(id,t);
+        }
+        if (t.Terminal) return;
+        switch(ev)
+        {
+            case "asked":
+                t.RequestSeen=true;
+                t.Peer=S(o,"sender");
+                t.Summary=o["files"] is JsonArray files ? string.Join(" · ",files.Select(f=>f is JsonObject fo ? (string?)fo["name"] ?? "文件" : f?.ToString())) : "文件信息未提供";
+                if(!t.ArrivalSignalled)t.Phase=autoAccepted ? TaskPhase.Preparing : TaskPhase.IncomingRequest; break;
+            case "incoming": t.Phase=TaskPhase.Transferring; t.Sample(N(o,"done"),N(o,"total")); break;
+            case "lost": t.Error=S(o,"reason");t.Phase=t.Error=="cancelled" ? TaskPhase.Cancelled : TaskPhase.Failed; break;
+            case "stored":
+                // The engine emits stored only after extraction/storage. Also require local files to exist.
+                t.Folder=S(o,"folder");
+                var names=o["names"] as JsonArray ?? o["files"] as JsonArray;
+                var safe = names is { Count: > 0 } && t.Folder.Length>0 && names.All(f=>
+                {
+                    var name=f is JsonObject fo ? (string?)fo["name"] : f?.ToString();
+                    if (string.IsNullOrEmpty(name)) return false;
+                    var root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(t.Folder))+Path.DirectorySeparatorChar;
+                    var path=Path.GetFullPath(Path.Combine(t.Folder,name));
+                    return path.StartsWith(root,StringComparison.OrdinalIgnoreCase) && (File.Exists(path)||Directory.Exists(path));
+                });
+                t.Phase=safe ? TaskPhase.Completed : TaskPhase.Failed;
+                if(!safe)t.Error="引擎报告保存完成，但未能核实全部本地文件";
+                if (safe) Received?.Invoke(t); break;
+            case "send":
+                t.Error=S(o,"reason");
+                t.Phase=S(o,"state") switch { "asking"=>TaskPhase.AwaitingAcceptance, "sending" or "finishing"=>TaskPhase.Transferring, "sent" or "done"=>TaskPhase.Completed, "declined"=>TaskPhase.Rejected, "cancelled"=>TaskPhase.Cancelled, "failed"=>S(o,"reason")=="cancelled" ? TaskPhase.Cancelled : TaskPhase.Failed, _=>t.Phase };
+                t.Sample(o["done"] is null ? N(o,"sent") : N(o,"done"),N(o,"total")); break;
+        }
+        if(t.Phase==TaskPhase.Completed)t.CompletedAt=SymphonyTimeline.Now;
+        Changed?.Invoke(t);
+        if(ev=="asked"&&!t.ArrivalSignalled){t.ArrivalSignalled=true;Activated?.Invoke(t);}
+        if(t.Phase==TaskPhase.Completed)Completed?.Invoke(t);
+    }
+}

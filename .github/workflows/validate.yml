@@ -1,0 +1,32 @@
+name: Source validation
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build native renderer
+        shell: pwsh
+        run: ./scripts/build-spectral.ps1 -OutDir "$PWD/build/native"
+      - name: Build client and service
+        shell: pwsh
+        run: |
+          dotnet publish app/client/NekoDrop.csproj -c Release --self-contained true -o build/client -p:AuroraNativeOutput="$PWD/build/native"
+          if ($LASTEXITCODE) { throw 'Client compilation failed' }
+          dotnet publish app/service/NekoDrop.Service.csproj -c Release --self-contained true -o build/service
+          if ($LASTEXITCODE) { throw 'Service compilation failed' }
+      - name: Isolated and offline tests
+        shell: pwsh
+        run: ./scripts/test-offline.ps1 -Client "$PWD/build/client/nekodrop.exe" -Service "$PWD/build/service/NekoDropService.exe" -OutDir "$PWD/build/offline-tests"
+      - name: Public source policy
+        shell: pwsh
+        run: python scripts/check-public-source.py

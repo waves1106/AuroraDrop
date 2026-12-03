@@ -1,0 +1,9 @@
+title = "AuroraDrop secret scan"
+[extend]
+useDefault = true
+[[allowlists]]
+condition = "AND"
+description = "Synthetic Windows keyboard combinations in the isolated hotkey regression fixture"
+paths = ['''app/client/Aurora/SymphonyValidation\.cs$''']
+regexTarget = "match"
+regexes = ['''Ctrl\+Alt\+Shift\+F(?:15|16|17|18|19|20)''']

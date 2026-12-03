@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible problem without private diagnostics.
+title: "[Bug] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: AuroraDrop version
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Windows version and wireless chip
+      description: Do not include account IDs, MAC addresses or passwords.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps, expected result and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted evidence
+      description: Never attach private keys, account tokens, Wi-Fi profiles or personal audio.
