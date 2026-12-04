@@ -23,6 +23,9 @@ public sealed class AuroraController : IDisposable
     readonly ObservableCollection<Device> _devices;
     readonly bool _preview;
     readonly List<AuroraRender> _surfaces=[];
+    readonly List<AuroraRender> _idleSurfaces=[];
+    bool _teardown;
+    internal int RetainedSurfaces=>_idleSurfaces.Count;
     readonly List<Hotkey> _keys=[];
     Window? _panel;
     StackPanel? _body;
@@ -55,14 +58,14 @@ public sealed class AuroraController : IDisposable
         var task=_current;var orb=_orb;var now=Environment.TickCount64;
         while(_faults.Count>0&&now-_faults.Peek()>300000)_faults.Dequeue();
         _faults.Enqueue(now);RuntimeAvailable=false;RuntimeStatus="视觉引擎故障，已切换经典界面";
-        Hide();PresentationChanged?.Invoke();
+        ReleasePresentation();PresentationChanged?.Invoke();
         if(_faults.Count>3)return;
         var ticket=_generation;
         var retry=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(Math.Pow(2,_faults.Count-1))};
         retry.Tick+=(_,_)=>{retry.Stop();if(_disposed||ticket!=_generation||!Options.Enabled)return;
             RuntimeAvailable=true;try{if(task is not null){task.Hidden=false;Changed(task);}else if(orb)ShowSend(false);RuntimeStatus="视觉引擎已恢复";PresentationChanged?.Invoke();}catch(Exception fault){RenderFault(fault);}};retry.Start();
     }
-    public void ResetVisualEngine(){Hide();_faults.Clear();RuntimeAvailable=true;RuntimeStatus="视觉引擎已手动重置";PresentationChanged?.Invoke();}
+    public void ResetVisualEngine(){ReleasePresentation();_faults.Clear();RuntimeAvailable=true;RuntimeStatus="视觉引擎已手动重置";PresentationChanged?.Invoke();}
     void CheckHealth(){
         if(_disposed||!Options.Enabled||_picking||_dismissing||_panel?.IsVisible!=true||_surfaces.Count==0||_surfaces.All(s=>s.AwaitingActivation||s.Fade<=0)){_surfaceHealth.Clear();return;}
         try{foreach(var surface in _surfaces){if(surface.AwaitingActivation||surface.Fade<=0)continue;var now=Environment.TickCount64;var frames=surface.Frames;if(!_surfaceHealth.TryGetValue(surface,out var previous)||frames!=previous.Frames)_surfaceHealth[surface]=(frames,now);else if(now-previous.ChangedAt>15000)throw new TimeoutException("No presented frames for 15 seconds while visible at "+surface.Bounds);if(now-surface.LastSettingsUpdateAt>15000)throw new TimeoutException("Renderer settings timer stopped at "+surface.Bounds);}}
@@ -94,9 +97,10 @@ public sealed class AuroraController : IDisposable
     public event Action? PresentationChanged;
     public void ApplyPresentation()
     {
+        Resonance.ApplyOptions();
         if(!Options.Enabled || (_current is {} active && (active.Receive?!Options.ReceiveAnimation:!Options.SendAnimation)) || (_orb&&!Options.SendAnimation))Hide();
         PresentationChanged?.Invoke();
-        if(Options.Enabled&&Options.ReceiveAnimation&&_panel is null && Adapter.Tasks.Values.FirstOrDefault(t=>t.Receive&&t.Phase==TaskPhase.IncomingRequest&&!t.Answered) is {} pending){pending.Hidden=false;Changed(pending);}
+        if(Options.Enabled&&Options.ReceiveAnimation&&_panel?.IsVisible!=true && Adapter.Tasks.Values.FirstOrDefault(t=>t.Receive&&t.Phase==TaskPhase.IncomingRequest&&!t.Answered) is {} pending){pending.Hidden=false;Changed(pending);}
     }
     public void StartSend(string id,string peer,IEnumerable<string> files)
     {
@@ -241,14 +245,23 @@ public sealed class AuroraController : IDisposable
     }
     void EnsureWindows(bool orb,bool holdActivation=false)
     {
-        if(_panel is not null){if(_panelOrb!=orb){StylePanel(orb);if(!orb){_panel.Width=430;_panel.BeginAnimation(FrameworkElement.HeightProperty,null);_panel.Height=252;PositionPanel(false,ActiveBounds());}}return;}
         _generation++;
         var bounds=ActiveBounds();
-        var screens=Options.Monitor=="All"?Forms.Screen.AllScreens.Select(x=>x.Bounds):[bounds];
-        foreach(var b in screens)
-        {
-            var r=new AuroraRender(Options){Orb=orb,Fade=holdActivation?0:1,AwaitingActivation=holdActivation};_surfaces.Add(r);r.Failed+=RenderFault;r.Show(b);
-
+        if(_surfaces.Count==0){
+            var screens=(Options.Monitor=="All"?Forms.Screen.AllScreens.Select(x=>x.Bounds):new[]{bounds}).ToArray();
+            var connectedBounds=Forms.Screen.AllScreens.Select(screen=>screen.Bounds).Append(bounds).ToArray();
+            foreach(var obsolete in _idleSurfaces.Where(r=>!connectedBounds.Contains(r.Bounds)).ToArray()){obsolete.Dispose();_idleSurfaces.Remove(obsolete);}
+            foreach(var b in screens){
+                var surface=_idleSurfaces.FirstOrDefault(r=>r.Bounds==b);
+                if(surface is not null)_idleSurfaces.Remove(surface);else surface=new AuroraRender(Options);
+                surface.Orb=orb;surface.Expanding=false;surface.Hollow=false;surface.Completed=false;surface.Transferring=false;surface.SuppressBurst=false;surface.Fade=holdActivation?0:1;surface.AwaitingActivation=holdActivation;
+                surface.Failed+=RenderFault;_surfaces.Add(surface);surface.Show(b);
+            }
+        }
+        if(_panel is not null){
+            StylePanel(orb);_panel.BeginAnimation(UIElement.OpacityProperty,null);_panel.RenderTransform=null;_panel.Opacity=holdActivation?0:1;_panel.Show();
+            if(!orb){_panel.Width=430;_panel.BeginAnimation(FrameworkElement.HeightProperty,null);_panel.Height=252;}
+            PositionPanel(orb,bounds);_mouse??=new AuroraNative.MouseObserver(ClickAround);return;
         }
         _body=new StackPanel{Margin=new Thickness(23),VerticalAlignment=VerticalAlignment.Center};
         _glass=new Border{CornerRadius=new CornerRadius(28),Child=_body,Margin=new Thickness(18)};
@@ -310,7 +323,7 @@ public sealed class AuroraController : IDisposable
     void ShowSendCore(bool signalEntrance)
     {
         if(_current is {Terminal:false,Hidden:false}){Raise();return;}
-        var entering=_current is {Terminal:true}||!_orb||_panel is null;
+        var entering=_current is {Terminal:true}||!_orb||_panel?.IsVisible!=true;
         Revive();
         if(entering){Hide();_current=null;_orb=true;EnsureWindows(true,signalEntrance);}
         _renderedTask=null;_renderedPhase=null;
@@ -378,8 +391,11 @@ public sealed class AuroraController : IDisposable
     {
         if(_current is {} t)t.Hidden=true;
         _mouse?.Dispose();_mouse=null;
-        foreach(var w in _surfaces){w.Failed-=RenderFault;try{w.Dispose();}catch(Exception e){LogFault(e,"release surface");}}_surfaces.Clear();_surfaceHealth.Clear();
-        _panel?.Close();_panel=null;_body=null;_glass=null;_titleText=null;_summaryText=null;_detailText=null;_progress=null;_renderedTask=null;_renderedPhase=null;_generation++;_dismissing=false;Ui=UiPhase.Hidden;
+        foreach(var w in _surfaces){w.Failed-=RenderFault;try{if(_teardown||_disposed)w.Dispose();else{w.Pause();_idleSurfaces.Add(w);}}catch(Exception e){LogFault(e,"release surface");}}_surfaces.Clear();_surfaceHealth.Clear();
+        if(_teardown||_disposed){_panel?.Close();_panel=null;_body=null;_glass=null;}else{_panel?.Hide();_body?.Children.Clear();}_titleText=null;_summaryText=null;_detailText=null;_progress=null;_renderedTask=null;_renderedPhase=null;_generation++;_dismissing=false;Ui=UiPhase.Hidden;
+    }
+    void ReleasePresentation(){
+        _teardown=true;try{Hide();foreach(var surface in _idleSurfaces)surface.Dispose();_idleSurfaces.Clear();}finally{_teardown=false;}
     }
     public void Restore()
     {
@@ -388,7 +404,7 @@ public sealed class AuroraController : IDisposable
     }
     public void Dispose()
     {
-        _disposed=true;_health.Stop();Adapter.Changed-=Changed;Hide();foreach(var k in _keys)k.Dispose();_keys.Clear();Resonance.Dispose();
+        _disposed=true;_health.Stop();Adapter.Changed-=Changed;ReleasePresentation();foreach(var k in _keys)k.Dispose();_keys.Clear();Resonance.Dispose();
         _devices.CollectionChanged-=DevicesChanged;SystemEvents.DisplaySettingsChanged-=DisplayChanged;SystemEvents.SessionSwitch-=SessionChanged;SystemEvents.PowerModeChanged-=PowerChanged;
     }
 }

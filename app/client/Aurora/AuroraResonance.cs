@@ -32,9 +32,10 @@ public sealed class AuroraResonance : IDisposable
         _options=options;
         _player.MediaOpened+=(_,_)=>{if(!_playing)return;Status="Playing";_openedAt=SymphonyTimeline.Now;_player.Play();_sample.Start();StatusChanged?.Invoke();};
         _player.MediaEnded+=(_,_)=>{if(!_playing)return;if(!_started)StartVisual(_player.Position.TotalSeconds);Finish("Completed");};
-        _player.MediaFailed+=(_,e)=>{if(!_playing)return;LastError=e.ErrorException.Message;StartVisual(0);Finish("Failed");};
+        _player.MediaFailed+=(_,e)=>{if(!_playing)return;System.Diagnostics.Trace.WriteLine(e.ErrorException);LastError=e.ErrorException.Message;StartVisual(0);Finish("Failed");};
         _sample.Tick+=(_,_)=>{
             if(!_playing)return;
+            ApplyOptions();if(!_playing)return;
             if(Status=="Opening"){if(SymphonyTimeline.Now-_openedAt>1.5){LastError="音频打开超时，本次视觉反馈已独立继续";StartVisual(0);Finish("Failed");}return;}
             var position=_player.Position.TotalSeconds;
             if(!_started&&(position>0||SymphonyTimeline.Now-_openedAt>.35))StartVisual(position);
@@ -45,6 +46,7 @@ public sealed class AuroraResonance : IDisposable
         _=Prewarm();
     }
     public async Task Prewarm(){_arrivalAnalysis=await AudioEnvelope.Analyze(AuroraOptions.ResolveSound(_options.Symphony.ArrivalPath,true));_completionAnalysis=await AudioEnvelope.Analyze(AuroraOptions.ResolveSound(_options.SoundPath));}
+    public void ApplyOptions(){if(!_playing)return;_player.Volume=Math.Clamp(_kind=="Entrance"?_options.Symphony.ArrivalVolume:_options.Volume,0,1);if(!_options.Sound||(_kind=="Entrance"&&!_options.Symphony.ArrivalSound)){_player.Volume=0;StartVisual(_player.Position.TotalSeconds);Finish("Muted");}}
     bool Once(string key){if(!_events.Add(key))return false;_eventOrder.Enqueue(key);if(_eventOrder.Count>512)_events.Remove(_eventOrder.Dequeue());return true;}
     public void Arrival(string key,bool sending,Action<SymphonyTimeline>? visual=null)
     {

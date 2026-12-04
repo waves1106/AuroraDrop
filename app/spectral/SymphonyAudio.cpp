@@ -15,6 +15,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl spectral_analyze_audio(const wc
     const auto init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(init)&&init!=RPC_E_CHANGED_MODE)return init;
     auto hr=MFStartup(MF_VERSION,MFSTARTUP_LITE);
     if(SUCCEEDED(hr)){
+        {
         ComPtr<IMFSourceReader> reader;hr=MFCreateSourceReaderFromURL(path,nullptr,&reader);
         ComPtr<IMFMediaType> requested,current;
         if(SUCCEEDED(hr))hr=reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS),FALSE);
@@ -47,6 +48,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl spectral_analyze_audio(const wc
         }
         if(inBin>0&&*count<capacity)rms[(*count)++]=std::sqrt(sum/inBin);
         *rate=static_cast<int>(sr);*duration=sr?static_cast<double>(frames)/sr:0;
+        }
         MFShutdown();
     }
     if(SUCCEEDED(init))CoUninitialize();return hr;

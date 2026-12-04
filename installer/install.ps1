@@ -532,12 +532,25 @@ if ((Get-Item -LiteralPath $LogDir -Force).Attributes -band [IO.FileAttributes]:
   throw "Refusing reparse point: $LogDir"
 }
 & $native.Tools['icacls.exe'] $LogDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
-Remove-Item (Join-Path $LogDir 'install-error.txt') -ErrorAction SilentlyContinue
-if (-not $DryRun) { Start-Transcript (Join-Path $LogDir 'install.log') -Force | Out-Null }
+$previousError=Join-Path $LogDir 'install-error.txt'
+if(Test-Path -LiteralPath $previousError){Move-Item -LiteralPath $previousError -Destination ($previousError+'.'+[DateTime]::UtcNow.Ticks+'.bak')}
+if (-not $DryRun) { Start-Transcript (Join-Path $LogDir ('install-'+[DateTime]::UtcNow.Ticks+'.log')) | Out-Null }
 $native | ConvertTo-Json -Depth 5 | Write-Output
 $script:ServiceWasRunning = $false
 trap {
   $_ | Out-String | Set-Content (Join-Path $LogDir 'install-error.txt') -Encoding utf8
+  if($script:LifecycleJournal){
+    try{
+      $prior=Restore-LifecyclePublicPayload $script:LifecycleJournal
+      if($prior.owner){
+        $scArgs='config NekoDropService binPath= "\"'+$prior.owner.Executable+'\""'
+        $restored=Start-Process -FilePath $native.Tools['sc.exe'] -ArgumentList $scArgs -WindowStyle Hidden -Wait -PassThru
+        if($restored.ExitCode){throw 'Service path rollback failed'}
+        $type=switch($prior.owner.StartMode){'Auto'{'Automatic'}'Disabled'{'Disabled'}default{'Manual'}}
+        Set-Service -Name NekoDropService -StartupType $type
+      }
+    }catch{$_|Out-String|Set-Content -LiteralPath (Join-Path $script:LifecycleJournal 'rollback-error.txt') -Encoding utf8}
+  }
   # If an upgrade stopped an already-running service and then failed later
   # (e.g. driver signing), restart the service so a working install isn't left dead (#73).
   if (-not $DryRun -and $script:ServiceWasRunning) {
@@ -587,19 +600,22 @@ function Stop-FromTarget {
   $root = [IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
   # Never by path under a drive root or a folder that is not nekodrop's.
   $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
-  $ours = @(Get-Process nekodrop, nekodrop-radio, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, NekoDropService -ErrorAction SilentlyContinue) +
-          @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-              try { $byPath -and $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
-  # Processes started from elsewhere that name the folder on their command
-  # line: airdrop-beacon.ps1's powershell.exe held airdrop\ open (#22).
-  $ours += @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-      $byPath -and $_.ProcessId -ne $PID -and $_.CommandLine -and
-      $_.CommandLine.IndexOf($root.TrimEnd(''), [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
-    ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+  $roots=@($root)
+  if($AllowServiceSwitch -and $script:PriorOwner){$roots+=([IO.Path]::GetFullPath($script:PriorOwner.Root).TrimEnd('\')+'\')}
+  $ours=@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $candidate=$_;try{$candidate.Id -ne $PID -and $candidate.Path -and @($roots|Where-Object {$candidate.Path.StartsWith($_,[StringComparison]::OrdinalIgnoreCase)}).Count -gt 0}catch{$false}
+  })
   $ours = @($ours | Sort-Object Id -Unique)
   $ours | Stop-Process -Force -ErrorAction SilentlyContinue
   $ours | ForEach-Object { try { $_.WaitForExit(10000) | Out-Null } catch { } }
   $ours
+}
+Step 'prepare recoverable public runtime and service journal' {
+  . (Join-Path $PSScriptRoot 'migration-journal.ps1')
+  $priorService=Get-CimInstance Win32_Service -Filter "Name='NekoDropService'"
+  $script:PriorOwner=Get-LifecycleServiceOwner $priorService
+  $script:LifecycleJournal=Join-Path $LogDir ('migration-'+[DateTime]::UtcNow.Ticks)
+  New-LifecycleJournal -Source $Source -Target $Target -Directory $script:LifecycleJournal -Owner $script:PriorOwner | Out-Null
 }
 Step 'stop an earlier service' {
   $existingSvc = Get-Service $Service -ErrorAction SilentlyContinue

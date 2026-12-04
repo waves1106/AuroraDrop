@@ -459,5 +459,8 @@
   "qs.on": "啟用 Quick Share 互傳（同區域網路）",
   "qs.hint": "可在同一區域網路與 Android 系統 Quick Share 互傳檔案，手機不必另裝 App。接收前請在兩部裝置核對驗證碼。請選擇「所有人」可見；暫不支援聯絡人、文字或 Wi-Fi Direct。",
   "qs.pin": "請核對驗證碼：{0}",
-  "qs.ask": "{0} 想透過 Quick Share 傳送檔案"
+  "qs.ask": "{0} 想透過 Quick Share 傳送檔案",
+  "set.pinChannel": "AirDrop 固定通道",
+  "set.pinChannel.auto": "自動（跟隨對端）",
+  "set.pinChannel.short": "預設自動。對端需要不同通道時（例如 Mac 的 AWDL 停在 6、iPhone 一直在 149），固定成 Mac 所在的通道才能看見它。"
 }

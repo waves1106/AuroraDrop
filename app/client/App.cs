@@ -17,6 +17,8 @@ public sealed class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Contains("--audio-lifecycle-test")) return Aurora.AudioLifecycleValidation.Run(args);
+        if (args.Contains("--resource-lifecycle-test")) return Aurora.ResourceLifecycleValidation.Run(args);
         if (args.Contains("--harmony-stability-test")) return Aurora.HarmonyStabilityValidation.Run(args);
         if (args.Contains("--harmony-interaction-test")) return Aurora.HarmonyValidation.Run(args);
         if (args.Contains("--symphony-selftest")) return Aurora.SymphonyValidation.Tests(args);
@@ -30,6 +32,7 @@ public sealed class App : Application
         if (args.Contains("--wifi-portal-selftest")) return WifiPortalSelfTest.Run();
         if (args.Contains("--quick-mode-selftest")) return QuickModeSelectionSelfTest.Run();
         if (args.Contains("--device-roster-selftest")) return DeviceRosterSelfTest.Run();
+        if (args.Contains("--shell-selftest")) return ShellSelfTest.Run();
         if (args.Contains("--adi-reset-selftest")) return AppleId.AdiSelfTest();
         if (args.Length > 0 && args[0] == "--tray-glyph-selftest") return TrayGlyph.SelfTest(args.Length > 1 ? args[1] : null);
         if (args.Contains("--mta-receive-selftest")) return MtaReceiveSelfTest.RunAsync().GetAwaiter().GetResult();
@@ -241,7 +244,7 @@ public sealed class App : Application
                      (string?)o["event"] == "send" && (string?)o["state"] is "done" or "sent" or "failed" or "declined" or "cancelled"))
                 OnEngine(o);
         });
-        Engine.Event += (_, o) => EngineLog(o.ToJsonString());
+        Engine.Event += (_, o) => { if (!ProgressTooSoon(o)) EngineLog(o.ToJsonString()); };
         Engine.Log += EngineLog;
         Mta.Event += o => Dispatcher.BeginInvoke(() => OnEngine(o));
         Mta.Event += o =>
@@ -360,6 +363,26 @@ public sealed class App : Application
     }
 
     static readonly object EngineLogLock = new();
+    static readonly Dictionary<string, DateTime> ProgressLogged = [];
+
+    /// AirDrop progress ("send" while sending, "incoming") arrives about ten times a
+    /// second per transfer and pushed everything else out of the 1 MB engine.log;
+    /// keep the first one and then one every two seconds per transfer.
+    static bool ProgressTooSoon(JsonObject o)
+    {
+        var ev = (string?)o["event"];
+        if (ev != "incoming" && !(ev == "send" && (string?)o["state"] == "sending")) return false;
+        var key = ev + ":" + (string?)o["id"];
+        var now = DateTime.UtcNow;
+        lock (ProgressLogged)
+        {
+            if (ProgressLogged.TryGetValue(key, out var last) && now - last < TimeSpan.FromSeconds(2)) return true;
+            if (ProgressLogged.Count > 64) ProgressLogged.Clear();
+            ProgressLogged[key] = now;
+        }
+        return false;
+    }
+
 
     /// <summary>The engine's events and stderr, kept in %LocalAppData%\nekodrop\engine.log (1 MB, one old copy).</summary>
     static void EngineLog(string line)
@@ -806,14 +829,14 @@ public sealed class App : Application
         Resources.MergedDictionaries.Add(_styles);
     }
 
+    internal bool IsQuitting=>_quitting;
     SettingsWindow? _settings;
 
     /// <summary>The settings, at a tab: general, network, hardware or updates.</summary>
     public void ShowSettings(string tab)
     {
-        _settings?.Close();
-        _settings = new SettingsWindow(tab);
-        _settings.Closed += (s, _) => { if (_settings == s) _settings = null; };
+        if(_settings is null){_settings=new SettingsWindow(tab);_settings.Closed+=(s,_)=>{if(_settings==s)_settings=null;};}
+        else _settings.Reload(tab);
         _settings.Show();
         _settings.Activate();
     }
@@ -1043,20 +1066,6 @@ public sealed class App : Application
         Model.Devices.Any(d => d.Busy) || Model.Requests.Count > 0 || _airDropActive.Count > 0 || _sendInfo.Count > 0;
 
     /// <summary>
-    /// Releases the hidden main window once idle so WPF frees its visual tree and
-    /// D3D render surfaces; reopening rebuilds it from Model and Settings.
-    /// </summary>
-    void ReleaseHiddenWindow()
-    {
-        if (_window is not { IsVisible: false } w) return;
-        if (w.HasActiveDialog || w.OwnedWindows.Count > 0 || HasActiveTransfer()) return;
-        _window = null;
-        w.Releasing = true;
-        w.Close();
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
-    }
-
-    /// <summary>
     /// The panel or the send window went away: keep looking a while (90 s), and
     /// for as long as a send or a request is under way, so devices, a send's
     /// progress and its outcome are all still there when the panel opens again.
@@ -1076,7 +1085,7 @@ public sealed class App : Application
             LocalSend.Look(false);
             QuickShare.Look(false);
             Huawei.Look(false);
-            ReleaseHiddenWindow();
+            // Keep one quiescent main HWND for the application lifetime; do not recreate capture resources on every reopen.
         };
         _lookTimer.Start();
     }

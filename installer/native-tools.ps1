@@ -1,4 +1,4 @@
-# Shared by install, uninstall, TAP and offline recovery. Never searches PATH.
+﻿# Shared by install, uninstall, TAP and offline recovery. Never searches PATH.
 function Resolve-NativeSystemTool {
   param([Parameter(Mandatory=$true)][string]$Name,
         [string]$WindowsRoot = [Environment]::GetFolderPath('Windows'),
@@ -68,8 +68,10 @@ function Assert-LifecycleTarget {
     $cursor = Split-Path $cursor -Parent
   }
   $service = Get-CimInstance Win32_Service -Filter "Name='NekoDropService'" -ErrorAction Stop
+  . (Join-Path $PSScriptRoot 'migration-journal.ps1')
+  $owner=Get-LifecycleServiceOwner $service
   $expected = Join-Path $full 'NekoDropService.exe'
-  $sameService = $service -and ($service.PathName.Trim('"') -ieq $expected)
+  $sameService = $service -and ($owner.Executable -ieq $expected)
   if ($service -and -not $sameService -and ($Uninstall -or -not $AllowServiceSwitch)) {
     throw "Shared NekoDropService belongs to $($service.PathName). Refusing shared service/certificate/driver/Shell changes."
   }
@@ -101,7 +103,7 @@ function Assert-TapPrerequisite {
   }
   $tool=Join-Path $Root 'bin/tapinstall.exe';$inf=Join-Path $Root 'driver/OemVista.inf'
   if(-not(Test-Path -LiteralPath $tool -PathType Leaf) -or -not(Test-Path -LiteralPath $inf -PathType Leaf)) {
-    throw 'Official TAP-Windows with Utilities is required for concurrent Wi-Fi. Install it separately from https://build.openvpn.net/downloads/releases/ into the default TAP-Windows directory, then rerun AuroraDrop Setup. No system changes performed.'
+    throw '缺少官方 TAP-Windows + Utilities；请从官网安装后点击重试。 / Official TAP-Windows with Utilities is required for concurrent Wi-Fi. Install it separately from https://build.openvpn.net/downloads/releases/ into the default TAP-Windows directory, then rerun AuroraDrop Setup. No system changes performed.'
   }
   $signature=Get-AuthenticodeSignature -LiteralPath $tool -ErrorAction Stop
   if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(OpenVPN|Microsoft)'){throw 'Installed TAP utility signature is not valid: install official TAP-Windows with Utilities separately.'}
@@ -111,7 +113,7 @@ function Assert-TapPrerequisite {
 
 function Assert-InstallPayload([string]$Source) {
   foreach ($name in @('nekodrop.exe','NekoDropService.exe','uninstall.ps1','restore.ps1','restore.cmd',
-      'native-tools.ps1','preflight.ps1','setup-tap.ps1','AuroraSigning.dll','native-signing.ps1','AuroraJpeg2000.dll',
+      'native-tools.ps1','migration-journal.ps1','preflight.ps1','setup-tap.ps1','AuroraSigning.dll','native-signing.ps1','AuroraJpeg2000.dll',
       'shell/nekodrop-shell.msix','driver/winawdl_regproxy.inf','driver/winawdl_regproxy.cat','driver/winawdl_regproxy.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Source $name) -PathType Leaf)) { throw "Required installer payload missing: $Source\$name" }
   }

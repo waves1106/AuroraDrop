@@ -459,5 +459,8 @@
   "qs.on": "Activer Quick Share (même réseau)",
   "qs.hint": "Échangez des fichiers avec Quick Share sur Android sur le même réseau local, sans autre application sur le téléphone. Comparez le code sur les deux appareils avant d’accepter. Choisissez la visibilité « Tout le monde ». Contacts, texte et Wi-Fi Direct ne sont pas pris en charge.",
   "qs.pin": "Comparez le code : {0}",
-  "qs.ask": "{0} souhaite envoyer des fichiers via Quick Share"
+  "qs.ask": "{0} souhaite envoyer des fichiers via Quick Share",
+  "set.pinChannel": "Fixer AirDrop sur un canal",
+  "set.pinChannel.auto": "Automatique (suivre les appareils)",
+  "set.pinChannel.short": "Automatique par défaut. Quand les appareils ont besoin de canaux différents (un Mac dont l’AWDL reste sur 6 alors qu’un iPhone annonce toujours 149), fixer le canal du Mac permet de le voir."
 }

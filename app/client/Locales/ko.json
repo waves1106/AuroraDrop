@@ -459,5 +459,8 @@
   "qs.on": "Quick Share 사용(같은 네트워크)",
   "qs.hint": "같은 로컬 네트워크에서 Android 기본 Quick Share와 파일을 주고받습니다. 휴대전화에 별도 앱을 설치할 필요가 없습니다. 수락하기 전에 두 기기의 코드를 비교하고 공개 범위를 모든 사용자로 설정하세요. 연락처, 텍스트, Wi-Fi Direct는 지원하지 않습니다.",
   "qs.pin": "코드를 확인하세요: {0}",
-  "qs.ask": "{0}에서 Quick Share로 파일을 보내려고 합니다"
+  "qs.ask": "{0}에서 Quick Share로 파일을 보내려고 합니다",
+  "set.pinChannel": "AirDrop 채널 고정",
+  "set.pinChannel.auto": "자동(상대 기기 따라가기)",
+  "set.pinChannel.short": "기본값은 자동입니다. 상대 기기마다 필요한 채널이 다를 때(Mac의 AWDL은 6에 있고 iPhone은 계속 149를 알릴 때) Mac의 채널로 고정해야 Mac이 보입니다."
 }

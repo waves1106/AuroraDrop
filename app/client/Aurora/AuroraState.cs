@@ -57,6 +57,7 @@ public sealed class AuroraOptions
 }
 public sealed class AuroraTask
 {
+    internal long Sequence { get; set; }
     public required string Id { get; init; }
     public bool Receive { get; init; }
     public string Peer { get; set; } = "";
@@ -98,17 +99,19 @@ public sealed class AuroraTask
 /// <summary>Only real engine events enter here in production. UI visibility has no engine side effects.</summary>
 public sealed class AuroraCoreAdapter
 {
+    long _sequence;
     public Dictionary<string, AuroraTask> Tasks { get; } = new(StringComparer.Ordinal);
     public event Action<AuroraTask>? Changed;
     public event Action<AuroraTask>? Received;
     public event Action<AuroraTask>? Completed;
     public event Action<AuroraTask>? Activated;
+    void PruneCompleted(){var old=Tasks.Values.Where(t=>t.Terminal).OrderBy(t=>t.Sequence).ToArray();foreach(var task in old.Take(Math.Max(0,old.Length-256)))Tasks.Remove(task.Id);}
     static string S(JsonObject o, string k) => (string?)o[k] ?? "";
     static double N(JsonObject o, string k) => double.TryParse(o[k]?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) ? Math.Max(0,n) : 0;
     public void StartSend(string id, string peer, IEnumerable<string> files)
     {
-        var t = new AuroraTask { Id=id, Peer=peer, Receive=false, Summary=string.Join(" · ", files.Select(Path.GetFileName)), Phase=TaskPhase.AwaitingAcceptance };
-        Tasks[id] = t; Changed?.Invoke(t);
+        var t = new AuroraTask { Sequence=++_sequence, Id=id, Peer=peer, Receive=false, Summary=string.Join(" · ", files.Select(Path.GetFileName)), Phase=TaskPhase.AwaitingAcceptance };
+        PruneCompleted();Tasks[id] = t; Changed?.Invoke(t);
     }
     public bool Answer(string id, bool accept)
     {
@@ -122,7 +125,7 @@ public sealed class AuroraCoreAdapter
         if (!Tasks.TryGetValue(id,out var t))
         {
             if (ev == "send") return;
-            t=new AuroraTask { Id=id, Receive=true }; Tasks.Add(id,t);
+            t=new AuroraTask { Sequence=++_sequence, Id=id, Receive=true }; Tasks.Add(id,t);
         }
         if (t.Terminal) return;
         switch(ev)
@@ -157,6 +160,6 @@ public sealed class AuroraCoreAdapter
         if(t.Phase==TaskPhase.Completed)t.CompletedAt=SymphonyTimeline.Now;
         Changed?.Invoke(t);
         if(ev=="asked"&&!t.ArrivalSignalled){t.ArrivalSignalled=true;Activated?.Invoke(t);}
-        if(t.Phase==TaskPhase.Completed)Completed?.Invoke(t);
+        if(t.Phase==TaskPhase.Completed)Completed?.Invoke(t);PruneCompleted();
     }
 }

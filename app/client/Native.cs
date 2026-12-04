@@ -171,6 +171,48 @@ public static class Native
         return 3;
     }
 
+    /// <summary>
+    /// The work area, less an auto-hidden taskbar. With auto-hide the work area is the
+    /// whole screen, so a panel docked to its bottom went under the taskbar as soon as
+    /// the taskbar slid up (#255); Windows' own flyouts keep clear of it.
+    /// </summary>
+    static System.Drawing.Rectangle DockArea(System.Windows.Forms.Screen screen)
+    {
+        var a = screen.WorkingArea;
+        var data = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>() };
+        try
+        {
+            if (SHAppBarMessage(5 /* ABM_GETTASKBARPOS */, ref data) == IntPtr.Zero || data.uEdge > 3) return a;
+        }
+        catch (Exception) { return a; }
+        var bar = System.Drawing.Rectangle.FromLTRB(data.rc.Left, data.rc.Top, data.rc.Right, data.rc.Bottom);
+        if (!bar.IntersectsWith(screen.Bounds)) return a; // the taskbar is on another monitor
+        var thick = data.uEdge is 0 or 2 ? bar.Width : bar.Height;
+        if (thick <= 0 || thick > (data.uEdge is 0 or 2 ? a.Width : a.Height) / 3) return a;
+        if (a == screen.Bounds)
+        {
+            // Auto-hidden: Windows reserves nothing, but the bar slides over the panel.
+            return data.uEdge switch
+            {
+                0 => System.Drawing.Rectangle.FromLTRB(a.Left + thick, a.Top, a.Right, a.Bottom),
+                1 => System.Drawing.Rectangle.FromLTRB(a.Left, a.Top + thick, a.Right, a.Bottom),
+                2 => System.Drawing.Rectangle.FromLTRB(a.Left, a.Top, a.Right - thick, a.Bottom),
+                _ => System.Drawing.Rectangle.FromLTRB(a.Left, a.Top, a.Right, a.Bottom - thick),
+            };
+        }
+        // The touch-optimized taskbar of a 2-in-1 in tablet posture reserves only its
+        // collapsed height and grows over the work area when expanded (#255): keep
+        // clear of the bar as it is now as well.
+        return data.uEdge switch
+        {
+            0 when bar.Right > a.Left => System.Drawing.Rectangle.FromLTRB(bar.Right, a.Top, a.Right, a.Bottom),
+            1 when bar.Bottom > a.Top => System.Drawing.Rectangle.FromLTRB(a.Left, bar.Bottom, a.Right, a.Bottom),
+            2 when bar.Left < a.Right => System.Drawing.Rectangle.FromLTRB(a.Left, a.Top, bar.Left, a.Bottom),
+            3 when bar.Top < a.Bottom => System.Drawing.Rectangle.FromLTRB(a.Left, a.Top, a.Right, bar.Top),
+            _ => a,
+        };
+    }
+
     /// <summary>The taskbar side of the screen under the mouse.</summary>
     public static int TaskbarEdgeAtCursor() =>
         TaskbarEdge(System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position));
@@ -187,12 +229,13 @@ public static class Native
         var scale = DpiScaleAt(cursor, w);
         var widthPx = (int)Math.Round(width * scale);
         var gapPx = (int)Math.Round(gap * scale);
-        var maxHeight = Math.Max(1, (screen.WorkingArea.Height - 2 * gapPx) / scale);
+        var area = DockArea(screen);
+        var maxHeight = Math.Max(1, (area.Height - 2 * gapPx) / scale);
         var height = Math.Min(tall, maxHeight);
         var heightPx = (int)Math.Round(height * scale);
         var edge = TaskbarEdge(screen);
-        var left = edge == 0 ? screen.WorkingArea.Left + gapPx : screen.WorkingArea.Right - widthPx - gapPx;
-        var top = edge == 1 ? screen.WorkingArea.Top + gapPx : screen.WorkingArea.Bottom - heightPx - gapPx;
+        var left = edge == 0 ? area.Left + gapPx : area.Right - widthPx - gapPx;
+        var top = edge == 1 ? area.Top + gapPx : area.Bottom - heightPx - gapPx;
         w.Width = width;
         w.Height = height;
         SetWindowPos(new WindowInteropHelper(w).Handle, IntPtr.Zero, left, top, widthPx, heightPx,

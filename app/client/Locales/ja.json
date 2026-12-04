@@ -459,5 +459,8 @@
   "qs.on": "Quick Share を有効にする（同じネットワーク）",
   "qs.hint": "同じLAN上でAndroid標準のQuick Shareとファイルを送受信できます。スマートフォンに追加アプリは不要です。受け入れる前に両方の端末でコードを照合してください。公開範囲は「すべての人」に設定してください。連絡先、テキスト、Wi-Fi Directには未対応です。",
   "qs.pin": "コードを照合してください：{0}",
-  "qs.ask": "{0}がQuick Shareでファイルを送信しようとしています"
+  "qs.ask": "{0}がQuick Shareでファイルを送信しようとしています",
+  "set.pinChannel": "AirDrop のチャンネルを固定",
+  "set.pinChannel.auto": "自動（相手に合わせる）",
+  "set.pinChannel.short": "既定は自動です。相手ごとに必要なチャンネルが違うとき（Mac の AWDL が 6 にいて、iPhone は 149 を指定し続けるなど）、Mac のチャンネルに固定すると Mac が見えるようになります。"
 }

@@ -31,6 +31,7 @@ begin
   else
   begin
     ExtractTemporaryFiles('{tmp}\nekodrop-stage\native-tools.ps1');
+    ExtractTemporaryFiles('{tmp}\nekodrop-stage\migration-journal.ps1');
     ExtractTemporaryFiles('{tmp}\nekodrop-stage\preflight.ps1');
     ChildScript := ExpandConstant('{tmp}\nekodrop-stage\preflight.ps1');
   end;

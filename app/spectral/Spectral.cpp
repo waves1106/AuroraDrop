@@ -38,7 +38,8 @@ struct Metrics {
 };
 struct Renderer {
     int x,y,width,height;std::wstring shader;
-    std::thread worker;HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);HWND hwnd=nullptr;
+    std::thread worker;HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,nullptr),changed=CreateEventW(nullptr,FALSE,FALSE,nullptr);HWND hwnd=nullptr;
+    std::atomic<bool> visible{true},resetAnimation{false};
     std::mutex mutex;std::array<float,96> settings{};Metrics stats{};std::vector<double> intervals;
     double validationClock=-1;
     double activationAnchor=-1;
@@ -50,7 +51,7 @@ struct Renderer {
     struct Query {ComPtr<ID3D11Query> disjoint,start,end;bool pending=false;};
     std::array<Query,8> queries;size_t queryIndex=0;HANDLE latency=nullptr;
     Renderer(int px,int py,int w,int h,const wchar_t* file):x(px),y(py),width(w),height(h),shader(file){intervals.reserve(16384);}
-    ~Renderer(){if(worker.joinable()){SetEvent(stop);worker.join();}CloseHandle(stop);}
+    ~Renderer(){if(worker.joinable()){SetEvent(stop);worker.join();}CloseHandle(stop);CloseHandle(changed);}
     static LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_NCHITTEST)return HTTRANSPARENT;
         if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
@@ -126,6 +127,10 @@ struct Renderer {
             auto start=Clock::now(),previous=start;bool first=true;float lastMode=-1;auto modeStart=start;
             auto clockPrevious=start;float flow=0,reveal=0,presence=0,level=.18f,thinking=.12f,phaseClock=0;
             while(WaitForSingleObject(stop,0)!=WAIT_OBJECT_0){
+                if(!visible.load()){ShowWindow(hwnd,SW_HIDE);HANDLE idle[]={stop,changed};WaitForMultipleObjects(2,idle,FALSE,INFINITE);continue;}
+                if(!IsWindowVisible(hwnd))ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+                if(resetAnimation.exchange(false)){start=previous=modeStart=clockPrevious=Clock::now();first=true;lastMode=-1;flow=reveal=presence=phaseClock=0;level=.18f;thinking=.12f;}
+
                 if(latency){HANDLE events[]={stop,latency};if(WaitForMultipleObjects(2,events,FALSE,1000)==WAIT_OBJECT_0)break;}
                 MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
                 auto now=Clock::now();std::array<float,96> p;{std::lock_guard lock(mutex);p=settings;}
@@ -176,6 +181,8 @@ struct Renderer {
     }
 };
 extern "C" {
+__declspec(dllexport) void spectral_visible(void* pointer,int visible){if(!pointer)return;auto* r=static_cast<Renderer*>(pointer);if(visible){{std::lock_guard lock(r->mutex);r->activationAnchor=-1;}r->resetAnimation=true;}r->visible=visible!=0;SetEvent(r->changed);}
+
 __declspec(dllexport) void spectral_inject_failure(void* pointer,HRESULT code){if(pointer)static_cast<Renderer*>(pointer)->injectedFailure=code;}
 __declspec(dllexport) HRESULT spectral_create(int x,int y,int width,int height,const wchar_t* shader,void** output){
     if(!output||!shader||width<1||height<1)return E_INVALIDARG;*output=nullptr;

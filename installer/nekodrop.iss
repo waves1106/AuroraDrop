@@ -84,9 +84,10 @@ Name: "desktop"; Description: "{cm:Desktop}"; Flags: unchecked
 Name: "clashegress"; Description: "{cm:ClashEgress}"; Flags: unchecked
 
 [Files]
+Source: "..\build\stage\migration-journal.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
 Source: "..\build\stage\native-tools.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
 Source: "..\build\stage\preflight.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
-Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Excludes: "native-tools.ps1,preflight.ps1"; Flags: recursesubdirs ignoreversion deleteafterinstall
+Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Excludes: "native-tools.ps1,preflight.ps1,migration-journal.ps1"; Flags: recursesubdirs ignoreversion deleteafterinstall
 
 [Icons]
 ; The AppUserModelID lets Windows show nekodrop's notifications under its own name.

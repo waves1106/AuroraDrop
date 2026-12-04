@@ -10,7 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>nekodrop</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
-    <Version>1.0.2-rc.1</Version>
+    <Version>1.0.2-rc.2</Version>
     <Product>AuroraDrop</Product>
     <Description>AuroraDrop — Based on nekodrop</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>

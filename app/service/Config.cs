@@ -37,10 +37,18 @@ public sealed class ServiceConfig
     public string Country { get; set; } = "";
     /// <summary>Last 5 GHz channel a peer used (44 or 149), 0 if none.</summary>
     public int PeerChannel { get; set; }
+    /// <summary>Keep AirDrop on this channel instead of following peers, 0 = automatic
+    /// (the default). For setups where the peers need different channels: a Mac whose
+    /// AWDL listener sits on 6 (its router in 36-64 at 160 MHz) is only reachable there,
+    /// while an iPhone keeps naming 149, so following the phone loses the Mac.</summary>
+    public int PinChannel { get; set; }
     /// <summary>A peer's channel sequence has included 149 here, so 149 is a safe fallback (#186).</summary>
     public bool PeerVisits149 { get; set; }
+    /// <summary>AX201 SoF/HR2 (7AF0, subsystem 00748086) only: 20 MHz instead of 80 when
+    /// AirDrop is on channel 149. Unset = on (#230: at 80 MHz sending stalled, at 20 MHz
+    /// large files went both ways); false turns it off.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool Ax201SofChannel149Test20MHz { get; set; }
+    public bool? Ax201SofChannel149Test20MHz { get; set; }
     // "Aggregate" (the A-MPDU switch) is gone: always on since 0.1.35, after
     // AX201 (30.8 MB/s) and AX200 (9-25 MiB/s, #4) data. Old files' field is ignored.
     /// <summary>
