@@ -94,7 +94,11 @@ function Assert-LifecycleTarget {
 }
 
 function Assert-TapPrerequisite {
-  param([string]$Root=(Join-Path $env:ProgramFiles 'TAP-Windows'))
+  param([string]$Root='')
+  if(-not $Root){
+    $programFiles=if([Environment]::Is64BitOperatingSystem -and $env:ProgramW6432){$env:ProgramW6432}else{$env:ProgramFiles}
+    $Root=Join-Path $programFiles 'TAP-Windows'
+  }
   $tool=Join-Path $Root 'bin/tapinstall.exe';$inf=Join-Path $Root 'driver/OemVista.inf'
   if(-not(Test-Path -LiteralPath $tool -PathType Leaf) -or -not(Test-Path -LiteralPath $inf -PathType Leaf)) {
     throw 'Official TAP-Windows with Utilities is required for concurrent Wi-Fi. Install it separately from https://build.openvpn.net/downloads/releases/ into the default TAP-Windows directory, then rerun AuroraDrop Setup. No system changes performed.'

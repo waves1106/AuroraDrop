@@ -27,7 +27,8 @@ if([IO.Path]::GetTempPath().TrimEnd('\') -ine $temp){throw 'Elevated temporary p
 $arguments=@('/SP-','/NORESTART','/NOCLOSEAPPLICATIONS','/NOFORCECLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',('/DIR="'+$Target+'"'),('/AURORATEMPROOT="'+$temp+'"'),('/LOG="'+$WorkDir+'\setup.log"'))
 if(-not $Install){$arguments+=@('/AURORACHECKONLY','/VERYSILENT','/SUPPRESSMSGBOXES')}
 @{setup=$Setup;sha256=(Get-FileHash -LiteralPath $Setup).Hash;target=$Target;actualTemp=[IO.Path]::GetTempPath();process64=[Environment]::Is64BitProcess;elevated=$admin;install=[bool]$Install;arguments=$arguments} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$WorkDir/launcher.json" -Encoding UTF8
-$process=Start-Process -FilePath $Setup -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+$window=if($Install){'Normal'}else{'Hidden'}
+$process=Start-Process -FilePath $Setup -ArgumentList $arguments -Wait -PassThru -WindowStyle $window
 if($Install){if($process.ExitCode -notin @(0,3010)){throw "Setup failed ($($process.ExitCode)); inspect $WorkDir"}}
 elseif(-not(Select-String -LiteralPath "$WorkDir/setup.log" -SimpleMatch 'AURORA_CHECK_READY' -Quiet)){throw "Preflight blocked; inspect $WorkDir/setup.log"}
 Write-Output "Completed. Logs: $WorkDir"
