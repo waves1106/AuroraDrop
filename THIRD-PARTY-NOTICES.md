@@ -15,12 +15,14 @@ The root GPL v2 license is preserved from nekodrop v2.6.0. Application headers i
 | mt76 and connac3 | Notices in mtradio/LICENSE.mt76 and mtkradio/third_party/connac3/LICENSE | BSD-3-Clause / BSD-3-Clause-Clear |
 | Firmware | Exact downloads and hashes in scripts/fetch-deps.ps1 | Intel, MediaTek and Realtek redistribution terms; not covered by the root license |
 | Wintun | [Official prebuilt license](https://www.wintun.net/) | Unmodified supported DLL under its specific binary license, distinct from GPL source |
-| TAP-Windows6 | [OpenVPN source](https://github.com/OpenVPN/tap-windows6) | GPL-2.0; exact reused installer/source mapping remains a release gate |
-| CoreJ2K / CoreJ2K.Windows | NuGet 2.4.2.112 | BSD-3-Clause; retain package notices and image-codec attribution |
+| TAP-Windows6 | Installer 9.24.7-I601-Win10; [historical 9.24.7.601 source](https://github.com/OpenVPN/tap-windows6/tree/eb764efe1579dc0d9d64a64186b16491af37de88) | GPL-2.0 with its WDK exception; full installer input correspondence remains a release gate |
+| libusb (static RTL dependency) | 1.0.30; source archive SHA-512 3251c9f41e900efa13caf981483f46886c8434bf4c30f3fd3073921b06be9977cebcf4a18f7bc46db86e33d7f19752296377be9050abfb8d887ffeb377864647 | LGPL-2.1-or-later; full source and vcpkg recipe required for rebuilding/relinking the GPL RTL executable |
+| radiotap-library | 94984dd829a605a2d7af55241145c159607f3b30 | ISC; copyright/permission text included under docs/licenses/runtime |
+| CoreJ2K / CoreJ2K.Windows | NuGet 2.4.2.112; source 1f1f08051747588e17be7e84bd12303f2e2d21f9 | Declared BSD-3-Clause; retained JJ2000 notice has additional language requiring clarification before binary publication; both texts retained |
 | .NET / WindowsDesktop / Microsoft.Extensions / CsWinRT | Project/NuGet metadata | Microsoft project licenses, including MIT and SDK-specific grants |
 | Python | CPython 3.12.8 | PSF license and original notices |
 | cryptography / cffi / pycparser and other worker dependencies | Adjacent distribution metadata | Preserve package and transitive license texts in binary distributions |
-| Windows SDK packaging tools | [Microsoft SDK REDIST list](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) | SDK terms and MSIX packaging-purpose restrictions; catalog-signing use requires confirmation |
+| Windows SDK packaging tools | Build-machine tools only in candidate 1.0.1 | Not redistributed; inbox Windows APIs replace the former installed SignTool dependency. See [Microsoft SDK REDIST list](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) |
 | Inno Setup | [Official license](https://jrsoftware.org/inno-setup) | Jordan Russell and Martijn Laan; retain installer-runtime attribution |
 
 ## Spectral references
@@ -30,3 +32,5 @@ Spectral.hlsl retains its original attribution. The implementation ports palette
 No Apple proprietary shader, Apple product logo, demonstration sound or system font file is distributed as an AuroraDrop-authored asset. Existing application branding is retained. Maintainer-provided screenshots are reproduced unchanged with explicit permission. Trademarks remain with their owners and imply no endorsement.
 
 This source publication does not assert that every reused binary is cleared for redistribution. See [source availability](SOURCE-AVAILABILITY.md). Original copyright notices, SPDX headers and [upstream contributor credits](docs/upstream/CREDITS.md) remain authoritative for their components.
+
+The local candidate carries additional original .NET 8.0.34, WindowsDesktop, System.Drawing.Common, CoreJ2K, JJ2000, libusb, radiotap and TAP notices. The existing Python embed license and distribution-specific package licenses/metadata remain beside their runtime files. Optional Rust helpers and their locked transitive dependencies also require complete attribution before final publication; a top-level MIT label alone does not discharge those obligations.

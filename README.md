@@ -6,7 +6,7 @@
 
 AuroraDrop is a Windows file-sharing application built on [nekodrop](https://github.com/zheznanohana/nekodrop) v2.6.0, combining native AirDrop compatibility with a GPU-powered audiovisual experience. The upstream project provides the communication, AWDL and driver support; AuroraDrop adds spectral desktop interactions and customization.
 
-**Release status:** v1.0.0 source preparation is available here. Windows installer and runtime downloads are held pending the binary redistribution and corresponding-source audit. No stable binary release is claimed. See [source availability](SOURCE-AVAILABILITY.md) and [release notes](docs/RELEASE-NOTES.md).
+**Release status:** v1.0.0 remains an immutable public source snapshot. An unreleased 1.0.1 candidate removes bundled SDK signing tools. Windows binary publication remains blocked by the remaining source-correspondence and license questions documented in the [binary release audit](docs/BINARY-RELEASE-AUDIT.md). See [source availability](SOURCE-AVAILABILITY.md) and [release notes](docs/RELEASE-NOTES.md).
 
 ## Screenshots
 

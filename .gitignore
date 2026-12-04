@@ -5,6 +5,8 @@
 !/.claude/skills/
 /app/*/bin/
 /app/*/obj/
+/tests/*/bin/
+/tests/*/obj/
 
 __pycache__/
 *.pyc

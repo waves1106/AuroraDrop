@@ -7,6 +7,7 @@ if(Test-Path -LiteralPath $OutDir){throw 'Preserving existing output; choose a n
 [void][IO.Directory]::CreateDirectory($OutDir)
 $native=Join-Path $OutDir 'native';$client=Join-Path $OutDir 'client';$stage=Join-Path $OutDir 'stage'
 & "$PSScriptRoot/build-spectral.ps1" -OutDir $native
+& "$PSScriptRoot/build-signing.ps1" -OutDir $native
 dotnet publish "$repo/app/client/NekoDrop.csproj" -c Release --self-contained true -o $client "-p:AuroraNativeOutput=$native" "-p:PathMap=$repo=/_/src"
 if($LASTEXITCODE){throw 'Client compilation failed'}
 [void][IO.Directory]::CreateDirectory($stage)
@@ -14,17 +15,24 @@ $base=[IO.Path]::GetFullPath($RuntimeStage).TrimEnd('\')
 foreach($f in Get-ChildItem -LiteralPath $base -Recurse -File){
   $relative=$f.FullName.Substring($base.Length+1)
   if($relative -like 'phase04-reports\*'){continue}
+  # Do not copy the SDK packaging/signing tool group. Preserve the sparse package.
+  if($relative.StartsWith('shell\',[StringComparison]::OrdinalIgnoreCase) -and $relative -ine 'shell\nekodrop-shell.msix'){continue}
   if($relative -match '(?i)(aurora\.local\.json|selftest|ui-start|test-results)' -or $f.Extension -match '(?i)^\.(mp3|wav|m4a|pfx|p12|pem|key|log)$'){throw "Personal/development member in runtime: $relative"}
   $target=Join-Path $stage $relative;[void][IO.Directory]::CreateDirectory((Split-Path $target));Copy-Item -LiteralPath $f.FullName -Destination $target
 }
+foreach($file in Get-ChildItem -LiteralPath $client -Recurse -File){if($file.Name -match '(?i)(selftest|ui-start|test-results|aurora\.local\.json)'){throw 'Test/private output in clean client publish'}}
 Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $client | Select-Object -ExpandProperty FullName) -Destination $stage -Recurse -Force
 Copy-Item -LiteralPath "$native/AuroraDrop.VisualLab.exe" -Destination $stage -Force
-foreach($name in @('install.ps1','uninstall.ps1','restore.ps1','restore.cmd','setup-tap.ps1','native-tools.ps1','preflight.ps1')){Copy-Item -LiteralPath "$repo/installer/$name" -Destination $stage -Force}
+Copy-Item -LiteralPath "$native/AuroraSigning.dll" -Destination $stage
+foreach($name in @('install.ps1','uninstall.ps1','restore.ps1','restore.cmd','setup-tap.ps1','native-tools.ps1','preflight.ps1','native-signing.ps1')){Copy-Item -LiteralPath "$repo/installer/$name" -Destination $stage -Force}
 foreach($name in @('LICENSE','THIRD-PARTY-NOTICES.md','SOURCE-AVAILABILITY.md')){Copy-Item -LiteralPath "$repo/$name" -Destination $stage -Force}
 Copy-Item -LiteralPath "$repo/docs/licenses" -Destination "$stage/licenses/aurora" -Recurse
 Copy-Item -LiteralPath "$repo/docs/INSTALLATION.md","$repo/docs/RECOVERY.md" -Destination $stage
-[IO.File]::WriteAllText("$stage/README-INSTALL.txt",'AuroraDrop 1.0.0 Aurora Symphony. Full installed runtime, not portable. Read INSTALLATION.md and RECOVERY.md. No demonstration audio is bundled. Local candidate only: redistribution gates are documented in SOURCE-AVAILABILITY.md.')
-$version='1.0.0'
+$sourceCommit=(& git -C $repo rev-parse HEAD).Trim()
+if($LASTEXITCODE){throw 'Source commit lookup failed'}
+@{sourceCommit=$sourceCommit;sourceUrl="https://github.com/waves1106/AuroraDrop/tree/$sourceCommit";publicationStatus='internal candidate; see SOURCE-AVAILABILITY.md';sdkSigningToolsBundled=$false} | ConvertTo-Json | Set-Content -LiteralPath "$stage/BUILD-PROVENANCE.json" -Encoding UTF8
+$version=([xml](Get-Content "$repo/app/client/NekoDrop.csproj" -Raw)).Project.PropertyGroup.Version | Where-Object {$_} | Select-Object -First 1
+[IO.File]::WriteAllText("$stage/README-INSTALL.txt","AuroraDrop $version Aurora Symphony. Full installed runtime, not portable. Read INSTALLATION.md and RECOVERY.md. No demonstration audio or SDK signing tools are bundled. See SOURCE-AVAILABILITY.md for corresponding source.")
 $iss=& "$PSScriptRoot/write-production-installer.ps1" -Stage $stage -OutDir $OutDir -Version $version
 & $Compiler /Q $iss
 if($LASTEXITCODE){throw 'Installer compilation failed'}

@@ -1,4 +1,4 @@
-﻿# Builds every part of nekodrop, stages it in build\stage, and makes
+# Builds every part of nekodrop, stages it in build\stage, and makes
 # build\nekodrop-<version>-setup.exe with Inno Setup 7.1.1 (or a zip without it).
 #   radio\    nekodrop-radio.exe (Intel) + Intel firmware, nekodrop-radio-rtl.exe (RTL8852CE),
 #             nekodrop-radio-rtw89.exe (RTL8922AE) + Realtek firmware,
@@ -111,15 +111,9 @@ New-Item -ItemType Directory -Force "$stage\shell" | Out-Null
 & $makeAppx pack /o /nv /d "$shellBuild\pkg" /p "$stage\shell\nekodrop-shell.msix" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed ($LASTEXITCODE)" }
 # install.ps1 signs the package on the target PC with the certificate it makes there.
-# signtool loads its signing and APPX libraries as side-by-side assemblies from its own folder.
-$sdkBin = Split-Path $tools.SignTool
-foreach ($f in 'signtool.exe', 'signtool.exe.manifest', 'mssign32.dll', 'wintrust.dll', 'wintrust.dll.ini',
-               'appxsip.dll', 'appxpackaging.dll', 'opcservices.dll',
-               'Microsoft.Windows.Build.Signing.mssign32.dll.manifest', 'Microsoft.Windows.Build.Signing.wintrust.dll.manifest',
-               'Microsoft.Windows.Build.Appx.AppxSip.dll.manifest', 'Microsoft.Windows.Build.Appx.AppxPackaging.dll.manifest',
-               'Microsoft.Windows.Build.Appx.OpcServices.dll.manifest') {
-  Copy-Item "$sdkBin\$f" "$stage\shell\"
-}
+# Signing uses the source-built helper and inbox Windows APIs, not SDK binaries.
+& "$PSScriptRoot/build-signing.ps1" -OutDir "$repo/build/signing"
+Copy-Item "$repo/build/signing/AuroraSigning.dll", "$repo/installer/native-signing.ps1" $stage
 
 
 'service and client'

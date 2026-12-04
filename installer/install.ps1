@@ -508,6 +508,7 @@ try {
   if ($PreflightOnly) { $native | ConvertTo-Json -Depth 5; exit 0 }
   Assert-LifecycleTarget $Target -AllowServiceSwitch:$AllowServiceSwitch -AllowInnoBootstrap:$InnoBootstrap
   Assert-InstallPayload $PSScriptRoot
+  . (Join-Path $PSScriptRoot 'native-signing.ps1')
 } catch { Write-Error -ErrorAction Continue ("PREFLIGHT FAILED: " + $_.Exception.Message); exit 1 }
 
 if ($DryRun) { $native | ConvertTo-Json -Depth 5; 'Dry run: preflight only; no changes.'; exit 0 }
@@ -655,8 +656,7 @@ public static extern bool MoveFileEx(string from, string to, int flags);
       Start-Sleep -Seconds 2
     }
   }
-  # shell\ in the stage holds signtool.exe and its side-by-side SDK DLLs (~5.6 MB)
-  # used only while installing below; the client only needs nekodrop-shell.msix.
+  # Only the sparse package is shipped in shell\; signing uses inbox system APIs.
   $srcMsix = Join-Path $Source 'shell\nekodrop-shell.msix'
   $dstShell = Join-Path $Target 'shell'
   $sameRoot = [IO.Path]::GetFullPath($Source).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Target).TrimEnd('\')
@@ -712,15 +712,6 @@ public static extern bool MoveFileEx(string from, string to, int flags);
 
 'Driver'
 $driver = Join-Path $Target 'driver'
-# signtool.exe with its output captured. Under $ErrorActionPreference = 'Stop',
-# Windows PowerShell 5.1 turns a native program's stderr line into a terminating
-# error when it is redirected (2>&1), so a verify that merely fails would abort
-# the install (#73); here a failure is an exit code to look at.
-function Invoke-SignTool([string]$Tool, [string[]]$Arguments) {
-  $ErrorActionPreference = 'Continue'
-  $output = @(& $Tool @Arguments 2>&1 | ForEach-Object { "$_" })
-  [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($output -join ' ').Trim() }
-}
 Step 'sign the register-proxy driver with a certificate made and trusted on this PC' {
   foreach ($store in $TrustStores) {
     Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item
@@ -732,62 +723,22 @@ Step 'sign the register-proxy driver with a certificate made and trusted on this
     $public = Join-Path $driver 'nekodrop-signing.cer'
     Export-Certificate -Cert $cert -FilePath $public | Out-Null
     foreach ($store in $TrustStores) { Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
-    # Run signtool from the stage folder so its SDK DLLs do not stay in $Target.
-    $signtool = Join-Path $Source 'shell\signtool.exe'
+    # SHA-256 signing uses the inbox Windows signer through our source-built helper.
     foreach ($file in 'winawdl_regproxy.cat', 'winawdl_regproxy.dll') {
       $full = Join-Path $driver $file
-      # Windows 11 25H2 (build 26200.9974+) makes Set-AuthenticodeSignature fail in
-      # two ways although signtool.exe signs the same files cleanly (#73): it returns
-      # UnknownError 0xC0000225 for the .cat, and for the .dll it throws ("hash
-      # algorithm not supported") instead of returning. Both go to signtool.
-      $primary = $null
-      try {
-        $r = Set-AuthenticodeSignature -FilePath $full -Certificate $cert -HashAlgorithm SHA256 -ErrorAction Stop
-        if ($r.Status -ne 'Valid' -or $r.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
-          $primary = "$($r.Status): $($r.StatusMessage)"
-        }
-      } catch {
-        $primary = $_.Exception.Message
-      }
-      if ($null -eq $primary) { continue }
-      if (-not (Test-Path -LiteralPath $signtool)) { throw "$file could not be signed: $primary" }
-      "    Set-AuthenticodeSignature failed on $file ($primary); retrying with signtool.exe"
-      # The failed cmdlet may have left the file half-written: sign the shipped copy.
-      $original = Join-Path $Source "driver\$file"
-      if ((Test-Path -LiteralPath $original) -and (Resolve-Path -LiteralPath $original).Path -ne (Resolve-Path -LiteralPath $full).Path) {
-        Copy-Item -LiteralPath $original -Destination $full -Force
-      }
-      $st = Invoke-SignTool $signtool @('sign', '/fd', 'SHA256', '/s', 'My', '/sha1', $cert.Thumbprint, $full)
-      $stExit = $st.Exit
-      $v = Get-AuthenticodeSignature -FilePath $full
-      $stVerified = $false
-      if ($stExit -eq 0 -and $v.SignerCertificate.Thumbprint -eq $cert.Thumbprint) {
-        if ($v.Status -eq 'Valid') {
-          $stVerified = $true
-        } else {
-          if ((Invoke-SignTool $signtool @('verify', '/pa', '/q', $full)).Exit -eq 0) { $stVerified = $true }
-        }
-      }
-      if ($stVerified) { "    $file signed with signtool.exe and verified"; continue }
-      throw "$file could not be signed: Set-AuthenticodeSignature=$primary; signtool (exit $stExit, verify=$($v.Status)): $($st.Output)"
+      Invoke-AuroraSigning $full $cert
+      "    $file signed and verified by native Windows APIs"
     }
-    # For the log: the DLL and INF match the signed catalog (pnputil checks it too).
-    if (Test-Path -LiteralPath $signtool) {
-      $cat = Join-Path $driver 'winawdl_regproxy.cat'
-      foreach ($file in 'winawdl_regproxy.dll', 'winawdl_regproxy.inf') {
-        $check = Invoke-SignTool $signtool @('verify', '/pa', '/q', '/c', $cat, (Join-Path $driver $file))
-        if ($check.Exit -ne 0) { "    note: signtool could not match $file to the catalog (exit $($check.Exit))" }
-      }
-    }
+    Assert-AuroraCatalog (Join-Path $driver 'winawdl_regproxy.cat') @((Join-Path $driver 'winawdl_regproxy.dll'),(Join-Path $driver 'winawdl_regproxy.inf'))
     # The Explorer menu's sparse package (Windows 11 first level), same certificate.
     # Not fatal: the classic menu under "Show more options" works without it.
     $msix = Join-Path $Target 'shell\nekodrop-shell.msix'
     # An earlier registration was signed by the certificate just replaced: drop it,
     # each user's client registers the new one at its next start.
     Get-AppxPackage -AllUsers -Name nekodrop.shell -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
-    if ((Test-Path $msix) -and (Test-Path $signtool)) {
-      & $signtool sign /q /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
-      if ($LASTEXITCODE -ne 0) { "    the Explorer menu package could not be signed ($LASTEXITCODE)" }
+    if (Test-Path $msix) {
+      try { Invoke-AuroraSigning $msix $cert }
+      catch { "    the Explorer menu package could not be signed: $($_.Exception.Message)" }
     }
   } finally {
     Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey

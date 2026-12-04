@@ -33,3 +33,13 @@ The runtime path is a builder-supplied input, not an approved AuroraDrop downloa
 ## CI
 
 Source validation compiles the renderer, client and service, runs isolated/offline tests and checks public-source policy. It does not install drivers, switch services or establish MT7922, AWDL, iPhone or concurrent-Wi-Fi acceptance.
+
+## Signing and corresponding-input review (1.0.1 candidate)
+
+The full candidate builder also compiles installer/signing/AuroraSigning.cpp. Test it in a new directory with scripts/test-signing.ps1, then run scripts/test-signing-powershell.ps1 under native Windows PowerShell 5.1. These tests sign isolated copies with memory-only test certificates, check tampering and do not install a driver/package or trust certificates. The generated-fixture test uses SDK MakeAppx on the build machine only. Do not run self-tests against a publish directory while packaging is copying that directory.
+
+Use scripts/collect-corresponding-source.py with --dependencies pointing to prepared third_party inputs and --output pointing to a new directory. It verifies the fixed checkout revisions, exports modified tracked files, records their hashes and supplies exact Git patches. Root scripts/patch-awdl.py and patch-radio-rtl.py must reconstruct those modified inputs from the pins. The application/root build source must be archived from the exact BUILD-PROVENANCE.json commit. Add the full libusb source/port recipe and resolved TAP input materials; an export containing unrelated latest source is insufficient.
+
+scripts/collect-rust-notices.py takes the fixed WirDrop Cargo.lock, a Cargo registry archive cache and a new output directory. It downloads missing original crates from crates.io using Windows curl, checks every Cargo.lock SHA-256 and exports original license/notice files and an inventory. The result conservatively includes all locked registry packages; this does not mean every optional crate is linked into both Windows helpers.
+
+These collectors produce auditable inputs, not legal approval. Read [the remaining release gates](BINARY-RELEASE-AUDIT.md). No stable binary publication is authorized by compilation alone.

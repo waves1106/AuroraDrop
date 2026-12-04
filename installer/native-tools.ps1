@@ -94,10 +94,14 @@ function Assert-LifecycleTarget {
 
 function Assert-InstallPayload([string]$Source) {
   foreach ($name in @('nekodrop.exe','NekoDropService.exe','uninstall.ps1','restore.ps1','restore.cmd',
-      'native-tools.ps1','preflight.ps1','setup-tap.ps1','tap-windows.exe','shell/signtool.exe',
+      'native-tools.ps1','preflight.ps1','setup-tap.ps1','tap-windows.exe','AuroraSigning.dll','native-signing.ps1',
       'shell/nekodrop-shell.msix','driver/winawdl_regproxy.inf','driver/winawdl_regproxy.cat','driver/winawdl_regproxy.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Source $name) -PathType Leaf)) { throw "Required installer payload missing: $Source\$name" }
   }
   $signature = Get-AuthenticodeSignature -FilePath (Join-Path $Source 'tap-windows.exe') -ErrorAction Stop
   if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'OpenVPN') { throw 'TAP installer signature preflight failed' }
+  . (Join-Path $Source 'native-signing.ps1')
+  $signing = Initialize-AuroraSigning $Source
+  Assert-AuroraCatalog (Join-Path $Source 'driver/winawdl_regproxy.cat') @((Join-Path $Source 'driver/winawdl_regproxy.dll'),(Join-Path $Source 'driver/winawdl_regproxy.inf'))
+  Write-Output ("SIGNING_PREFLIGHT: helper={0}; system={1}; process64={2}; SDKToolsUsed=False" -f $signing.Helper,$signing.SystemSigner,$signing.Process64)
 }

@@ -1,0 +1,39 @@
+# Binary release audit — Phase 07.1
+
+Assessment date: 2026-12-04. Candidate version: 1.0.1, unreleased.
+
+## Windows SDK signing tools
+
+The [Windows SDK REDIST list](https://learn.microsoft.com/en-us/legal/windows-sdk/redist), updated 2024-10-21, lists SignTool together with packaging/signing DLLs and manifests under a group restricted to specified MSIX/MSIXBUNDLE packaging purposes, as an unmodified package. No separate general driver-catalog redistribution grant was established for the reused group. A licensed local SDK installation is not evidence that this application may redistribute tools for another purpose.
+
+Candidate 1.0.1 excludes every shell/ member except the sparse nekodrop-shell.msix. This excludes SignTool.exe, SignTool.exe.manifest, mssign32.dll, wintrust.dll, AppxSip.dll and all accompanying SDK package manifests/DLLs in the reused runtime. Existing installed files are not touched during release preparation.
+
+AuroraSigning.dll is built from installer/signing/AuroraSigning.cpp, licensed GPL-2.0-only. It loads mssign32.dll by an absolute native System32 path and calls documented Windows interfaces: [SignerSignEx3](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signersignex3) for PE/catalog signing and [SignerSignEx2 with Appx SIP parameters](https://learn.microsoft.com/en-us/windows/win32/appxpkg/how-to-programmatically-sign-a-package) for sparse-package signing. Windows supplies these system libraries; they are never copied into the release. Crypt32, WinVerifyTrust and SHA-256 catalog-membership checks validate results. The helper does not export a private key. Installation retains its existing per-machine nonexportable certificate policy.
+
+The independent [osslsigncode](https://github.com/mtrojnar/osslsigncode) project is a possible separately licensed alternative, but was not adopted: adding it would require its own source/notices and certificate-provider integration. There is no reason to redistribute SDK DLLs when the documented inbox interfaces meet the signing requirement.
+
+## Corresponding-source evidence
+
+The original nekodrop v2.6.0 release build is [run 46881265154](https://github.com/zheznanohana/nekodrop/actions/runs/46881265154), based on 75c64213dfc6d1b60c3aab1081fe229a6b25a6fa. Its publish log records the installer SHA-256 557a59f8d43cd90319c9ced9648b904a53c89b1dc5adc49711367479f7289a3b, matching the archived upstream installer used as provenance evidence. Its dependency/build logs corroborate fixed input revisions. This establishes origin, not a license exemption.
+
+scripts/collect-corresponding-source.py exports seven fixed dependency checkouts without modifying them. It includes exact tracked working snapshots, file hashes and Git patches. winawdl's Windows AWDL layer and OWL require their recorded modifications; a clean upstream checkout alone is insufficient. Root radio/service/driver/protocol patch sources remain at the accepted upstream foundation. Firmware files retain their original redistribution licenses. GPL-3.0 AWDL and Huawei workers remain separate processes; their licenses are not replaced with the application's GPL-2.0-only license.
+
+libusb 1.0.30 source downloaded from the fixed release matches the original vcpkg SHA-512 exactly. The port tree is 17ec7e117cae30fe5319152d135a60510341b9ac; portfile.cmake SHA-256 is 63cc8c6a76d0229859e3ae280471fb625a6304db775e506677d37a3b22b736fc and vcpkg.json SHA-256 is 865eb2f6137d52dfb3a36d7f95f76e3707811d69f9fbb45e887ccf72d0db76ed. These are build inputs, not claims of bit-for-bit compiler reproducibility. Full program source and build instructions enable rebuilding the static RTL/libusb combination.
+
+## Open gates and affected files
+
+| Gate | Exact affected payload | Evidence and missing basis |
+| --- | --- | --- |
+| TAP input correspondence | tap-windows.exe, the unmodified OpenVPN 9.24.7-I601-Win10 installer; SHA-256 1c44e77ab148ddfb174de8041100efc38c4f23500183faff88f9badac5782e3c | [Official release index](https://build.openvpn.net/downloads/releases/) records the binary. [Commit eb764ef](https://github.com/OpenVPN/tap-windows6/commit/eb764efe1579dc0d9d64a64186b16491af37de88) changes version.m4 to 9.24.7.601. The full historical source with buildtap.py, NSIS scripts and license/WDK exception has been archived. The precise installer build input/ancillary component mapping is not publisher-attested by these facts alone. The 9.24.7 ZIP is a binary driver package, not a source archive. |
+| CoreJ2K rights clarification | CoreJ2K.dll and CoreJ2K.Windows.dll, NuGet 2.4.2.112, used by the client JPEG 2000 icon decoder | NuGet metadata and [the pinned project license](https://github.com/cinderblocks/CoreJ2K/blob/1f1f08051747588e17be7e84bd12303f2e2d21f9/LICENSE) claim BSD-3-Clause. The same package's [COPYRIGHT-JJ2000-5.1](https://github.com/cinderblocks/CoreJ2K/blob/1f1f08051747588e17be7e84bd12303f2e2d21f9/COPYRIGHT-JJ2000-5.1) retains a condition concerning nonconforming JPEG 2000 products. Adequate clarification/relicensing evidence for that inherited text has not been established. Metadata alone does not resolve it. This is an unresolved assessment, not a definitive allegation against the project. |
+| Final attribution reconciliation | Exact reused runtime payload versus its original notices | 279 fixed Cargo.lock registry archives have been checksum-verified, yielding 517 original notice files. Three crates without bundled notices have supplementary licenses fetched at their recorded VCS revisions (C2Rust 308da97 and valuable 9efc29b). Managed runtime inventory covers 38 exact package/runtime versions. This substantially supplements the former top-level labels; the full per-file redistribution assessment remains subject to the TAP and CoreJ2K questions above. |
+
+## Feasible paths to closure
+
+For TAP, obtain the publisher's precise 9.24.7 installer input manifest/source package, including ancillary tools and patches, or replace the package with a signed vendor release whose complete source correspondence is established. Rebuilding a kernel driver from tracked inputs also requires an appropriate Microsoft signing path and new compatibility acceptance. Source version-number agreement alone is not described as complete proof. Do not remove TAP and silently disable concurrent Wi-Fi, or replace its signed binary during this audit.
+
+The ShellLink plug-in source package was independently obtained from the [NSIS author page](https://nsis.sourceforge.io/ShellLink_plug-in). Its ANSI ShellLink.dll SHA-256 d1d1642f3e70386af125ec32f41734896427811770d617729d8d5ebdf18f8aa7 exactly matches the binary in the archived TAP source. The source and original zlib-style notice are retained. OpenVPN's historical Windows-driver-samples/devcon fork at f4caadeffb5b14b50ae37de5c9c06d72ead6a149 supplies its MS-PL license and static-link build change; this candidate input is not falsely presented as a proven binary build manifest.
+
+For CoreJ2K, obtain adequate rights clarification covering the inherited JJ2000 material, or replace only the JPEG 2000 decoder with an implementation whose rights are established, such as [OpenJPEG](https://github.com/uclouvain/openjpeg), preserving its BSD license and testing Apple icon fixtures, color, alpha, failure behavior and resource limits. That is a separate reviewed codec change; deleting DLLs while keeping the existing code would break functionality.
+
+Before public distribution, finish the complete notice reconciliation, attach the exact final application commit plus external sources/patches/recipes, verify installer/ZIP membership and SHA-256 values, pass signing/preflight/regression gates, and verify anonymous downloads. The v1.0.0 source tag must remain immutable. Until then the Release remains a draft with no binary assets. No actual installation, driver/service/network/certificate changes or new phone acceptance tests are performed in this work.

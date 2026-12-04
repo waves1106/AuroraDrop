@@ -1,0 +1,305 @@
+[
+  {
+    "package": "CoreJ2K",
+    "version": "2.4.2.112",
+    "license": "BSD-3-Clause",
+    "copyright": "Copyright 漏 1999-2000 JJ2000 Partners.Copyright 漏 2007-2012 Jason S. Clary. Copyright 漏 2013-2018 Anders Gustafsson, Cureos AB. Copyright 漏 Sjofn LLC 2024-2026. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/BSD-3-Clause",
+    "repository": null
+  },
+  {
+    "package": "CoreJ2K.Windows",
+    "version": "2.4.2.112",
+    "license": "BSD-3-Clause",
+    "copyright": "Copyright 漏 1999-2000 JJ2000 Partners.Copyright 漏 2007-2012 Jason S. Clary. Copyright 漏 2013-2018 Anders Gustafsson, Cureos AB. Copyright 漏 Sjofn LLC 2024-2026. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/BSD-3-Clause",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.Abstractions",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.Binder",
+    "version": "8.0.2",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.CommandLine",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.EnvironmentVariables",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.FileExtensions",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.Json",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Configuration.UserSecrets",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.DependencyInjection",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.DependencyInjection.Abstractions",
+    "version": "8.0.2",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Diagnostics",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Diagnostics.Abstractions",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.FileProviders.Abstractions",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.FileProviders.Physical",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.FileSystemGlobbing",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Hosting",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Hosting.Abstractions",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Hosting.WindowsServices",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging.Abstractions",
+    "version": "8.0.2",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging.Configuration",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging.Console",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging.Debug",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging.EventLog",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Logging.EventSource",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Options",
+    "version": "8.0.2",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Options.ConfigurationExtensions",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Extensions.Primitives",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.NETCore.App.Runtime.win-x64",
+    "version": "8.0.34",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Win32.SystemEvents",
+    "version": "10.0.12",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.Windows.SDK.NET.Ref",
+    "version": "10.0.19041.57",
+    "license": null,
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://aka.ms/WinSDKLicenseURL",
+    "repository": null
+  },
+  {
+    "package": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+    "version": "8.0.34",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "System.Drawing.Common",
+    "version": "10.0.12",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "System.Management",
+    "version": "8.0.0",
+    "license": "MIT",
+    "copyright": "© Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT"
+  },
+  {
+    "package": "System.ServiceProcess.ServiceController",
+    "version": "8.0.1",
+    "license": "MIT",
+    "copyright": "漏 Microsoft Corporation. All rights reserved.",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  },
+  {
+    "package": "YamlDotNet",
+    "version": "16.3.0",
+    "license": "MIT",
+    "copyright": "Copyright (c) Antoine Aubry and contributors",
+    "licenseUrl": "https://licenses.nuget.org/MIT",
+    "repository": null
+  }
+]

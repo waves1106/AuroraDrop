@@ -17,6 +17,15 @@ jobs:
       - name: Build native renderer
         shell: pwsh
         run: ./scripts/build-spectral.ps1 -OutDir "$PWD/build/native"
+      - name: Build native system signer
+        shell: pwsh
+        run: ./scripts/build-signing.ps1 -OutDir "$PWD/build/native"
+      - name: Isolated signing and tamper tests
+        shell: pwsh
+        run: |
+          ./scripts/test-signing.ps1 -Native "$PWD/build/native/AuroraSigning.dll" -OutDir "$PWD/build/signing-tests"
+          & "$env:windir/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -File scripts/test-signing-powershell.ps1 -Native "$PWD/build/native/AuroraSigning.dll" -Fixture "$PWD/build/signing-tests/fixture" -OutDir "$PWD/build/signing-powershell"
+          if ($LASTEXITCODE) { throw 'PowerShell signing interop failed' }
       - name: Build client and service
         shell: pwsh
         run: |
