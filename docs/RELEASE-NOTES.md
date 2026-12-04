@@ -1,34 +1,25 @@
-# AuroraDrop 1.0.1 candidate — Binary release closure (unreleased)
+# AuroraDrop v1.0.1 — Aurora Symphony
 
-The v1.0.1 candidate resolves the remaining distribution blockers with two limited changes: official TAP-Windows with Utilities becomes an independently installed prerequisite, and BSD-2-Clause OpenJPEG 2.5.4 replaces CoreJ2K for notification-icon decoding. Preflight stops before changes if TAP tools are missing or invalid. Concurrent Wi-Fi selection/ownership and the communication stack are retained. The public v1.0.0 source tag is unchanged.
+The first official public binary release of AuroraDrop. Final manual real-device acceptance has passed, including installation, bidirectional transfers, concurrent Wi-Fi, notification previews and the accepted audiovisual interactions.
 
-- Removed redistribution of SDK SignTool and its companion packaging/signing DLL group.
-- Added a source-built native helper using System32 Windows signing APIs, with DLL/CAT/MSIX cryptographic verification, catalog-member checks and installer preflight.
-- Retained nonexportable per-machine installation keys, service ownership checks, backups and rollback behavior.
-- Added isolated signing/tamper tests, Windows PowerShell 5.1 STA interoperability coverage, fixed-revision source/patch exports and additional original notices.
-
-**Pending manual acceptance.** TAP installers/utilities/driver binaries and CoreJ2K are no longer redistributed. Verify the new installation/signing path, JP2 notification preview, bidirectional transfer and concurrent Wi-Fi before stable publication. The final release uses v1.0.1 with corresponding source and SHA-256 checksums. GPU Shader, audiovisual interactions, default settings, GPL v2 and author acknowledgements remain unchanged. No personal audio is included.
-
-# AuroraDrop v1.0.0 — Aurora Symphony (source snapshot)
-
-AuroraDrop v1.0.0 prepares the first public source release of AuroraDrop, a Windows file-sharing application built on nekodrop that combines native AirDrop compatibility with GPU-powered spectral animations and audiovisual interactions.
-
-## Highlights
-
-Native bidirectional AirDrop support from nekodrop; spectral screen-edge lighting; interactive sending orb with single-wave activation; three-stage completion feedback; configurable audio synchronization; visual presets and timing controls; native shortcut recording; upstream Windows File Explorer integration.
+AuroraDrop builds on [nekodrop](https://github.com/zheznanohana/nekodrop) v2.6.0. Thanks to original author [@zheznanohana](https://github.com/zheznanohana) and all upstream contributors. The original GPL v2 license and author acknowledgements are preserved.
 
 ## Downloads
 
-The source tree is public. The x64 installer, full runtime ZIP and corresponding-source materials remain withheld until the binary audit gates are closed. The release remains a draft; it is not a stable binary download announcement. A payload ZIP is not portable.
+- **AuroraDrop-v1.0.1-Setup-x64.exe** — Windows x64 installer.
+- **Start-AuroraDrop-Setup.ps1** — required setup launcher; elevates before selecting a protected temporary root and retains logs. Keep it beside Setup. Direct Setup launch without that root is rejected.
+- **AuroraDrop-v1.0.1-x64.zip** — full installed-runtime payload; not portable.
+- **AuroraDrop-v1.0.1-Source.zip** — exact application source, fixed modified dependency snapshots, patches, build scripts, static libusb source/recipe, OpenJPEG source and original notices.
+- **SHA256SUMS.txt** — SHA-256 values for the four files above.
 
-## Requirements and installation notes
+Install official TAP-Windows with Utilities independently before installation. An existing working supported dependency should be left unchanged. AuroraDrop does not redistribute or download the TAP installer. OpenJPEG 2.5.4 replaces CoreJ2K/JJ2000 for JPEG 2000 notification icons. SDK signing tools and personal demonstration audio are not bundled.
 
-See [hardware](HARDWARE.md), [installation](INSTALLATION.md) and [recovery](RECOVERY.md). Administrator approval, driver changes and temporary network interruption are possible. Existing nekodrop users must account for shared service, certificate, driver and Shell identities.
+## Validation and source
 
-## Known limitations
+Release tag **v1.0.1** identifies the accepted source commit **e14f2988edb55e72c2814182bed72650a6ca4c91**, matching the source bundle and BUILD-PROVENANCE.json. These are the previously audited and manually accepted artifacts; they were not rebuilt for publication. [CI passed](https://github.com/waves1106/AuroraDrop/actions/runs/47266839101). Targeted checks cover 13 JP2 decoder cases, seven actual-client previews, native/WOW64 prerequisite lookup, archive integrity and every payload-file hash. The 672 protected runtime files and frozen renderer, signer and shaders match the accepted baseline.
 
-No demonstration sounds are bundled. Hardware support is not universal. The installer is currently unsigned. Windows SmartScreen may display a warning. No new installation or phone test was performed during release preparation; RC.3 device acceptance was reported by the maintainer.
+The communication stack, concurrent Wi-Fi mechanism, GPU Shader, audiovisual interactions, defaults and user settings are unchanged. Installation preserves shared-service ownership guards, backups and rollback. Setup is unsigned; SmartScreen may display a prompt. Back up the accepted installation/settings before an intentional upgrade and do not run an old uninstaller while the new version owns shared service, certificate, driver and Shell identities.
 
-## Acknowledgements
+See [installation](https://github.com/waves1106/AuroraDrop/blob/main/docs/INSTALLATION.md), [recovery](https://github.com/waves1106/AuroraDrop/blob/main/docs/RECOVERY.md), [source availability](https://github.com/waves1106/AuroraDrop/blob/main/SOURCE-AVAILABILITY.md) and [third-party notices](https://github.com/waves1106/AuroraDrop/blob/main/THIRD-PARTY-NOTICES.md).
 
-Thanks to [nekodrop](https://github.com/zheznanohana/nekodrop), its original author [@zheznanohana](https://github.com/zheznanohana) and all contributors for the communication and driver stack. See [third-party notices](../THIRD-PARTY-NOTICES.md).
+Anonymous downloads and SHA-256 checks passed for all five published assets. This release is marked Latest.

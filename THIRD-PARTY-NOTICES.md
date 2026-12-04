@@ -22,7 +22,7 @@ The root GPL v2 license is preserved from nekodrop v2.6.0. Application headers i
 | .NET / WindowsDesktop / Microsoft.Extensions / CsWinRT | Project/NuGet metadata | Microsoft project licenses, including MIT and SDK-specific grants |
 | Python | CPython 3.12.8 | PSF license and original notices |
 | cryptography / cffi / pycparser and other worker dependencies | Adjacent distribution metadata | Preserve package and transitive license texts in binary distributions |
-| Windows SDK packaging tools | Build-machine tools only in candidate 1.0.1 | Not redistributed; inbox Windows APIs replace the former installed SignTool dependency. See [Microsoft SDK REDIST list](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) |
+| Windows SDK packaging tools | Build-machine tools only in v1.0.1 | Not redistributed; inbox Windows APIs replace the former installed SignTool dependency. See [Microsoft SDK REDIST list](https://learn.microsoft.com/en-us/legal/windows-sdk/redist) |
 | Inno Setup | [Official license](https://jrsoftware.org/inno-setup) | Jordan Russell and Martijn Laan; retain installer-runtime attribution |
 
 ## Spectral references
@@ -33,4 +33,4 @@ No Apple proprietary shader, Apple product logo, demonstration sound or system f
 
 This source publication does not assert that every reused binary is cleared for redistribution. See [source availability](SOURCE-AVAILABILITY.md). Original copyright notices, SPDX headers and [upstream contributor credits](docs/upstream/CREDITS.md) remain authoritative for their components.
 
-The candidate carries original .NET 8.0.34, WindowsDesktop, System.Drawing.Common, OpenJPEG, libusb and radiotap notices. The Python embed license and distribution-specific metadata/licenses remain beside their runtime files. The 279 fixed Cargo.lock archives and 517 original notices, plus supplementary notices at recorded VCS pins, are retained from Phase 07.1. Historical CoreJ2K/TAP audit notices stay in the source history and are excluded from the binary payload.
+The v1.0.1 release carries original .NET 8.0.34, WindowsDesktop, System.Drawing.Common, OpenJPEG, libusb and radiotap notices. The Python embed license and distribution-specific metadata/licenses remain beside their runtime files. The 279 fixed Cargo.lock archives and 517 original notices, plus supplementary notices at recorded VCS pins, are retained from Phase 07.1. Historical CoreJ2K/TAP audit notices stay in the source history and are excluded from the binary payload.

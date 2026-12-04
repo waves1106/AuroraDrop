@@ -1,6 +1,6 @@
 # Source availability — v1.0.1
 
-The original GPL v2 license, upstream ancestry and author acknowledgements remain unchanged. The public v1.0.0 source tag stays at a5f6bfb89b47e95aee7de2d36a6d63eb415f0280. Changed binary releases use v1.0.1 and the exact source commit recorded in BUILD-PROVENANCE.json.
+The original GPL v2 license, upstream ancestry and author acknowledgements remain unchanged. The first official binary release is v1.0.1 — Aurora Symphony. Its tag identifies accepted source commit e14f2988edb55e72c2814182bed72650a6ca4c91, matching the unchanged accepted source bundle and BUILD-PROVENANCE.json. The earlier source-only tag was retired after successful publication and anonymous verification; complete commit history is retained.
 
 ## Resolved distribution blockers
 
@@ -14,6 +14,8 @@ The companion AuroraDrop-v1.0.1-Source.zip contains the exact application commit
 
 Build the communication stack with the included original scripts in a fresh checkout; see docs/BUILDING.md. Fixed worker sources and their distributed Python files are both included. Compiler/Windows system components are ordinary build/system dependencies, not purported AuroraDrop source.
 
-## Final publication gate
+## Published release
 
-The former bundled TAP and CoreJ2K authorization questions no longer apply to the new payload. Automated checks do not replace manual acceptance of the new installation/signing path, notification icons and concurrent Wi-Fi. The candidate remains a draft until that acceptance is recorded. The final Release must include Setup, runtime ZIP, standalone launcher, corresponding source and SHA256SUMS.txt, then verify anonymous asset downloads. No personal audio or private settings are included. The runtime ZIP is not portable.
+Final manual installation, signing-path, notification-preview, bidirectional-transfer, concurrent Wi-Fi and audiovisual acceptance has passed. [v1.0.1 — Aurora Symphony](https://github.com/waves1106/AuroraDrop/releases/tag/v1.0.1) is the first official public binary release and the Latest Release. Setup, runtime ZIP, launcher, corresponding source and SHA256SUMS.txt are published; every release asset was anonymously downloaded and checked against the accepted local SHA-256 values. The accepted artifacts were not rebuilt for publication.
+
+The tag/source archive preserve the exact accepted snapshot. Current documentation on main records the completed release status; historical preparation text in the snapshot does not supersede the published Release notes. The former bundled TAP/CoreJ2K authorization questions do not apply to this payload. No personal audio/private settings are included. The runtime ZIP is not portable.

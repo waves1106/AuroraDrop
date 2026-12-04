@@ -1,6 +1,6 @@
 # Installation and controlled migration
 
-v1.0.1 requires official TAP-Windows with Utilities installed separately in the default TAP-Windows directory. The accepted environment uses 9.24.7.601 from the [official OpenVPN server](https://build.openvpn.net/downloads/releases/). AuroraDrop neither bundles nor downloads that installer. Do not change a working dependency solely to test this candidate. Missing or invalid prerequisites stop preflight before changes. See [release status](../SOURCE-AVAILABILITY.md).
+v1.0.1 requires official TAP-Windows with Utilities installed separately in the default TAP-Windows directory. The accepted environment uses 9.24.7.601 from the [official OpenVPN server](https://build.openvpn.net/downloads/releases/). AuroraDrop neither bundles nor downloads that installer. Do not change a working dependency solely to install this release. Missing or invalid prerequisites stop preflight before changes. See [release status](../SOURCE-AVAILABILITY.md).
 
 ## Before installation
 
@@ -26,4 +26,4 @@ A full payload ZIP is not portable and does not perform service/driver/Shell con
 
 Keep Start-AuroraDrop-Setup.ps1 beside Setup. Run it with -Setup pointing to the executable and -Target pointing to the intended installation directory. The default mode checks prerequisites; add -Install for the intentional installation after backup. It elevates before creating its protected temporary root and records actual paths/architecture in a fresh adjacent work directory. Direct Setup launch is rejected without that verified root. The launcher never requests a shared-service switch.
 
-Before stable publication, manually confirm the completion record and service path, image notification preview, one real transfer in each direction, concurrent Wi-Fi and the accepted audiovisual feedback. Preserve the old installation backup and user settings; do not run its uninstaller while the new version owns shared identities.
+After installation, confirm the completion record and service path, image notification preview, transfers in each direction, concurrent Wi-Fi and audiovisual feedback. Final release acceptance has already passed on the maintainer's machine. Preserve the old installation backup and user settings; do not run its uninstaller while the new version owns shared identities.

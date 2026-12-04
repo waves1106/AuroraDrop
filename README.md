@@ -6,7 +6,16 @@
 
 AuroraDrop is a Windows file-sharing application built on [nekodrop](https://github.com/zheznanohana/nekodrop) v2.6.0, combining native AirDrop compatibility with a GPU-powered audiovisual experience. The upstream project provides the communication, AWDL and driver support; AuroraDrop adds spectral desktop interactions and customization.
 
-**Release status:** v1.0.1 is the binary release candidate, pending manual installation/transfer acceptance. Bundled SDK signing tools, TAP installers and CoreJ2K have been removed. Install official TAP-Windows with Utilities separately; concurrent Wi-Fi is retained. The v1.0.0 source tag is unchanged. See [source availability](SOURCE-AVAILABILITY.md) and [installation](docs/INSTALLATION.md).
+**Release status:** [v1.0.1 — Aurora Symphony](https://github.com/waves1106/AuroraDrop/releases/tag/v1.0.1) is the first official public binary release and the Latest Release. Final manual real-device acceptance has passed. Install official TAP-Windows with Utilities independently; concurrent Wi-Fi is retained. See [installation](docs/INSTALLATION.md) and [source availability](SOURCE-AVAILABILITY.md).
+
+## Downloads
+
+- [Windows x64 installer](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/AuroraDrop-v1.0.1-Setup-x64.exe) and [required setup launcher](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/Start-AuroraDrop-Setup.ps1).
+- [Full runtime ZIP](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/AuroraDrop-v1.0.1-x64.zip) (not portable).
+- [Complete corresponding source and patches](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/AuroraDrop-v1.0.1-Source.zip).
+- [SHA-256 checksums](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/SHA256SUMS.txt).
+
+Keep the launcher beside Setup and follow the [installation guide](docs/INSTALLATION.md). Existing working TAP dependencies should be left unchanged. No personal demonstration audio or SDK signing tools are bundled.
 
 ## Screenshots
 
@@ -31,7 +40,7 @@ Custom audio files can be imported through the UI settings. Some demonstration s
 
 ## Requirements and compatibility
 
-Windows x64, version 10 build 19041 or later, and supported wireless hardware are required by the current installer. The maintainer reports successful Windows 11 / MediaTek MT7922 / iPhone bidirectional transfers, concurrent Wi-Fi and RC.3 audiovisual acceptance. Other hardware support is inherited from upstream and has not been revalidated by AuroraDrop. [Read the compatibility matrix](docs/HARDWARE.md).
+Windows x64, version 10 build 19041 or later, and supported wireless hardware are required by the current installer. The maintainer reports successful Windows 11 / MediaTek MT7922 / iPhone bidirectional transfers, concurrent Wi-Fi and v1.0.1 real-device and audiovisual acceptance. Other hardware support is inherited from upstream and has not been revalidated by AuroraDrop. [Read the compatibility matrix](docs/HARDWARE.md).
 
 ## Installation and recovery
 
@@ -59,7 +68,7 @@ The native WPF client and spectral renderer sit above the unchanged upstream com
 - No personal or third-party demonstration sounds are bundled. Audio import and software playback synchronization remain available.
 - Automatic updates to upstream nekodrop installers are blocked for derivative builds. Use reviewed manual upgrades.
 - Software timing measurements do not establish physical speaker-to-display latency.
-- Public binary distribution remains gated by the SDK packaging-tool use restrictions and complete source provenance for reused GPL binaries. See [the audit status](SOURCE-AVAILABILITY.md).
+- Release dependencies retain their separate licenses and reviewed source/redistribution scope. See [source availability](SOURCE-AVAILABILITY.md).
 
 For problems, read [troubleshooting](docs/TROUBLESHOOTING.md). Do not post account credentials, Wi-Fi secrets, private certificates or unredacted logs. [Security policy](SECURITY.md).
 
