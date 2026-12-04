@@ -8,6 +8,8 @@ AuroraDrop is a Windows file-sharing application built on [nekodrop](https://git
 
 **Release status:** [v1.0.1 — Aurora Symphony](https://github.com/waves1106/AuroraDrop/releases/tag/v1.0.1) is the first official public binary release and the Latest Release. Final manual real-device acceptance has passed. Install official TAP-Windows with Utilities independently; concurrent Wi-Fi is retained. See [installation](docs/INSTALLATION.md) and [source availability](SOURCE-AVAILABILITY.md).
 
+**Development status:** v1.0.2 remains **NO-GO**, with local candidates only. Development is based on NekoDrop v2.6.0 with selected stability fixes through v2.6.6; this is not a complete baseline upgrade. See the [stability gate](docs/harmony-rc3/GATE.zh-CN.md) for remaining installation, resource and real-device acceptance requirements. The v1.0.1 release assets and tag are unchanged.
+
 ## Downloads
 
 - [Windows x64 installer](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/AuroraDrop-v1.0.1-Setup-x64.exe) and [required setup launcher](https://github.com/waves1106/AuroraDrop/releases/download/v1.0.1/Start-AuroraDrop-Setup.ps1).

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <StartupObject>NekoDrop.Diagnostics.PickerHarness</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="nekodrop"><HintPath>$(CandidateDirectory)/nekodrop.dll</HintPath><Private>true</Private></Reference>
+    <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
+    <Compile Include="../../../app/client/Aurora/ResourceMonitor.cs" Link="ResourceMonitor.cs" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+</Project>
