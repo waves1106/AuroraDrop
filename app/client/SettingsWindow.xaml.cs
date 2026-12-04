@@ -24,6 +24,7 @@ public partial class SettingsWindow : Window
     string _folder="";
     List<string> _trusted=[];
     bool _modeEdited;
+    bool _closeForLanguageChange;
     string _releasesUrl = Updater.ReleasesPage;
 
     public SettingsWindow(string tab = "general")
@@ -31,7 +32,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         HotkeyRecorder.Captured+=combo=>{_hotkeyKeys=combo;if(combo.Length==0)HotkeyBox.IsChecked=false;};
         Native.Chrome(this);
-        Closing+=(_,e)=>{_auroraPane?.StopAudition();if(!A.IsQuitting){e.Cancel=true;A.Service.Reply-=OnCardsReply;Hide();}};
+        Closing+=(_,e)=>{_auroraPane?.StopAudition();if(!A.IsQuitting&&!_closeForLanguageChange){e.Cancel=true;A.Service.Reply-=OnCardsReply;Hide();}};
         Closed+=(_,_)=>A.Service.Reply-=OnCardsReply;
         Reload(tab);
     }
@@ -463,7 +464,7 @@ public partial class SettingsWindow : Window
         if (receiveChanged || mediaChanged) A.RestartEngine();
         A.Window?.ShowMark();
         if (accentChanged) A.ApplyTheme();
-        if (languageChanged) { A.ApplyLanguage(); Close(); return; }
+        if (languageChanged) { _closeForLanguageChange=true;A.ApplyLanguage();Close();return; }
         SavedText.Text = hotkeyTaken ? L.F("set.hotkeyTaken", Hotkey.Show(_hotkeyKeys)) : "✓ " + L.T("set.saved");
         await Task.Delay(2000);
         SavedText.Text = "";
