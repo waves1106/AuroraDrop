@@ -26,8 +26,8 @@
     <Content Include="../spectral/Spectral.hlsl" Link="Spectral.hlsl" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../spectral/Phase02Legacy.hlsli" Link="Phase02Legacy.hlsli" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
-    <PackageReference Include="CoreJ2K" Version="2.4.2.112" />
-    <PackageReference Include="CoreJ2K.Windows" Version="2.4.2.112" />
+    <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
+    <Content Include="$(AuroraNativeOutput)/AuroraJpeg2000.dll" Link="AuroraJpeg2000.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>

@@ -1,5 +1,5 @@
 # Set up the dedicated TAP-Windows bridge for Concurrent mode.
-param([string]$TapSetup = (Join-Path $PSScriptRoot 'tap-windows.exe'), [switch]$Uninstall, [switch]$SelfTest, [switch]$PreflightOnly)
+param([switch]$Uninstall, [switch]$SelfTest, [switch]$PreflightOnly)
 $ErrorActionPreference = 'Stop'
 $aliases = 'nekodrop', 'nekodrop-tap', 'nekodrop-tap-backup'
 $creatable = 'nekodrop', 'nekodrop-tap'
@@ -137,8 +137,8 @@ $tap = $selection.Adapter
 $adapters = $selection.Adapters
 if (-not $tap) {
   $name = New-TapName $adapters
-  $tapinstall = Join-Path $env:ProgramFiles 'TAP-Windows\bin\tapinstall.exe'
-  $tapinf = Join-Path $env:ProgramFiles 'TAP-Windows\driver\OemVista.inf'
+  $dependency=Assert-TapPrerequisite
+  $tapinstall=$dependency.Tool;$tapinf=$dependency.Inf
   $before = @($adapters | ForEach-Object InterfaceGuid)
   function Find-NewTap {
     $known = @(Get-TapGuids)
@@ -147,13 +147,6 @@ if (-not $tap) {
     })
     if ($new.Count -gt 1) { throw 'Several new TAP adapters appeared; cannot identify the installer-created one.' }
     if ($new.Count) { $new[0] }
-  }
-  if (-not ((Test-Path $tapinstall) -and (Test-Path $tapinf))) {
-    if (-not (Test-Path $TapSetup)) { throw "TAP-Windows installer not found: $TapSetup" }
-    $p = Start-Process $TapSetup -ArgumentList '/S', '/SELECT_UTILITIES=1' -Wait -PassThru -WindowStyle Hidden
-    if ($p.ExitCode -ne 0) { throw "TAP-Windows setup failed ($($p.ExitCode))" }
-    Start-Sleep 2
-    $tap = Find-NewTap
   }
   if (-not $tap) {
     if (-not (Test-Path $tapinstall)) { throw 'tapinstall.exe is missing after TAP-Windows setup' }

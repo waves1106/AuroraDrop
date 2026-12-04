@@ -46,12 +46,13 @@ function Get-NativeToolPreflight {
   }
   foreach ($command in $commands) { [void](Get-Command $command -CommandType Cmdlet,Function -ErrorAction Stop) }
   if ($Role -in @('Install','Uninstall')) { [void](Get-PSDrive Cert -ErrorAction Stop) }
+  $external = if($Role -eq 'Install'){Assert-TapPrerequisite}else{$null}
   [pscustomobject]@{
     PowerShellPath = (Get-Process -Id $PID).Path
     Process64 = [Environment]::Is64BitProcess
     OS64 = [Environment]::Is64BitOperatingSystem
     User = $identity.Name; SID = $identity.User.Value; Elevated = $admin
-    Role = $Role; Tools = $tools; Temp = [IO.Path]::GetTempPath()
+    Role = $Role; Tools = $tools; Temp = [IO.Path]::GetTempPath(); ExternalTap = $external
   }
 }
 
@@ -92,14 +93,26 @@ function Assert-LifecycleTarget {
   }
 }
 
+function Assert-TapPrerequisite {
+  param([string]$Root=(Join-Path $env:ProgramFiles 'TAP-Windows'))
+  $tool=Join-Path $Root 'bin/tapinstall.exe';$inf=Join-Path $Root 'driver/OemVista.inf'
+  if(-not(Test-Path -LiteralPath $tool -PathType Leaf) -or -not(Test-Path -LiteralPath $inf -PathType Leaf)) {
+    throw 'Official TAP-Windows with Utilities is required for concurrent Wi-Fi. Install it separately from https://build.openvpn.net/downloads/releases/ into the default TAP-Windows directory, then rerun AuroraDrop Setup. No system changes performed.'
+  }
+  $signature=Get-AuthenticodeSignature -LiteralPath $tool -ErrorAction Stop
+  if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(OpenVPN|Microsoft)'){throw 'Installed TAP utility signature is not valid: install official TAP-Windows with Utilities separately.'}
+  if((Get-Content -LiteralPath $inf -Raw -ErrorAction Stop) -notmatch '(?im)^\s*%Provider%\s*=\s*tap0901'){throw 'Installed TAP INF is not the expected tap0901 driver.'}
+  [pscustomobject]@{Tool=$tool;Inf=$inf;ExternalDependency=$true}
+}
+
 function Assert-InstallPayload([string]$Source) {
   foreach ($name in @('nekodrop.exe','NekoDropService.exe','uninstall.ps1','restore.ps1','restore.cmd',
-      'native-tools.ps1','preflight.ps1','setup-tap.ps1','tap-windows.exe','AuroraSigning.dll','native-signing.ps1',
+      'native-tools.ps1','preflight.ps1','setup-tap.ps1','AuroraSigning.dll','native-signing.ps1','AuroraJpeg2000.dll',
       'shell/nekodrop-shell.msix','driver/winawdl_regproxy.inf','driver/winawdl_regproxy.cat','driver/winawdl_regproxy.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Source $name) -PathType Leaf)) { throw "Required installer payload missing: $Source\$name" }
   }
-  $signature = Get-AuthenticodeSignature -FilePath (Join-Path $Source 'tap-windows.exe') -ErrorAction Stop
-  if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'OpenVPN') { throw 'TAP installer signature preflight failed' }
+  $tap=Assert-TapPrerequisite
+  Write-Output ("TAP_PREFLIGHT: external tool={0}; INF={1}" -f $tap.Tool,$tap.Inf)
   . (Join-Path $Source 'native-signing.ps1')
   $signing = Initialize-AuroraSigning $Source
   Assert-AuroraCatalog (Join-Path $Source 'driver/winawdl_regproxy.cat') @((Join-Path $Source 'driver/winawdl_regproxy.dll'),(Join-Path $Source 'driver/winawdl_regproxy.inf'))

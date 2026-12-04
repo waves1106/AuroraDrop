@@ -43,3 +43,7 @@ Use scripts/collect-corresponding-source.py with --dependencies pointing to prep
 scripts/collect-rust-notices.py takes the fixed WirDrop Cargo.lock, a Cargo registry archive cache and a new output directory. It downloads missing original crates from crates.io using Windows curl, checks every Cargo.lock SHA-256 and exports original license/notice files and an inventory. The result conservatively includes all locked registry packages; this does not mean every optional crate is linked into both Windows helpers.
 
 These collectors produce auditable inputs, not legal approval. Read [the remaining release gates](BINARY-RELEASE-AUDIT.md). No stable binary publication is authorized by compilation alone.
+
+## Phase 07.2 delta
+
+Build scripts/build-jpeg2000.ps1 before publishing the client, then run scripts/test-jpeg2000.ps1. The OpenJPEG source ZIP is pinned by SHA-256. The release builder accepts -FrozenNative to reuse the accepted renderer/signer only when their source files are unchanged, and -OpenJpegSource for the verified extracted archive. It omits TAP/CoreJ2K binaries while preserving original input files. Ship the standalone Start-AuroraDrop-Setup.ps1 beside the installer. TAP is independently installed by the user, never by this build.

@@ -48,7 +48,7 @@ begin
       if Report = '' then Exit;
       Args := Args + ' -Probe -ReportPath "' + Report + '"';
     end
-    else if FileExists(ExpandConstant('{tmp}\nekodrop-stage\tap-windows.exe')) then
+    else if FileExists(ExpandConstant('{tmp}\nekodrop-stage\AuroraSigning.dll')) then
       Args := Args + ' -CheckPayload';
   end;
   Log('Native PowerShell: ' + NativePowerShell());
@@ -78,7 +78,7 @@ begin
   if (Root = '\') or (CompareText(Copy(Actual, 1, Length(Root)), Root) <> 0) then
   begin
     Log('Temporary root mismatch: requested=' + Root + '; actual=' + Actual);
-    SuppressibleMsgBox('Temporary directory validation failed. Use scripts\start-rc2-setup.ps1; it elevates before setting the temporary root. No installation performed.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Temporary directory validation failed. Use Start-AuroraDrop-Setup.ps1; it elevates before setting the temporary root. No installation performed.', mbError, MB_OK, IDOK);
     Exit;
   end;
   if CommandLineHas('/AURORAPROBE') then

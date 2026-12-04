@@ -1,4 +1,6 @@
-# Binary release audit — Phase 07.1
+> Phase 07.2: the v1.0.1 payload no longer includes TAP installers/utilities/driver binaries or CoreJ2K. TAP is an independently installed official prerequisite; OpenJPEG 2.5.4 replaces the JP2 icon codec. These changes resolve the distribution scope of the two historical blockers below. See [current source availability](../SOURCE-AVAILABILITY.md). Manual acceptance remains pending.
+
+# Historical binary release audit — Phase 07.1
 
 Assessment date: 2026-12-04. Candidate version: 1.0.1, unreleased.
 

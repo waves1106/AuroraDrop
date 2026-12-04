@@ -20,6 +20,11 @@ jobs:
       - name: Build native system signer
         shell: pwsh
         run: ./scripts/build-signing.ps1 -OutDir "$PWD/build/native"
+      - name: Build and test OpenJPEG icon decoder
+        shell: pwsh
+        run: |
+          ./scripts/build-jpeg2000.ps1 -OutDir "$PWD/build/native"
+          ./scripts/test-jpeg2000.ps1 -Native "$PWD/build/native" -OutDir "$PWD/build/jpeg-tests"
       - name: Isolated signing and tamper tests
         shell: pwsh
         run: |

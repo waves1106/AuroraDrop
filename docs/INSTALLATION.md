@@ -1,6 +1,6 @@
 # Installation and controlled migration
 
-Binary downloads are withheld until redistribution and corresponding-source checks are complete. Do not use a renamed RC archive as the official v1.0.0 release. See the [release status](../SOURCE-AVAILABILITY.md).
+v1.0.1 requires official TAP-Windows with Utilities installed separately in the default TAP-Windows directory. The accepted environment uses 9.24.7.601 from the [official OpenVPN server](https://build.openvpn.net/downloads/releases/). AuroraDrop neither bundles nor downloads that installer. Do not change a working dependency solely to test this candidate. Missing or invalid prerequisites stop preflight before changes. See [release status](../SOURCE-AVAILABILITY.md).
 
 ## Before installation
 
@@ -21,3 +21,9 @@ The native x64 launcher/preflight validates required system tools, administrator
 Check the completion record, product version, service path and Windows network first. Start only the intended client. Import audio through Settings → UI if desired. Verify actual sending and receiving, hiding/restoring, shortcuts and network concurrency on your own hardware.
 
 A full payload ZIP is not portable and does not perform service/driver/Shell configuration. Manual copying of a few DLLs is not a supported upgrade method. [Recovery](RECOVERY.md).
+
+## Launching v1.0.1
+
+Keep Start-AuroraDrop-Setup.ps1 beside Setup. Run it with -Setup pointing to the executable and -Target pointing to the intended installation directory. The default mode checks prerequisites; add -Install for the intentional installation after backup. It elevates before creating its protected temporary root and records actual paths/architecture in a fresh adjacent work directory. Direct Setup launch is rejected without that verified root. The launcher never requests a shared-service switch.
+
+Before stable publication, manually confirm the completion record and service path, image notification preview, one real transfer in each direction, concurrent Wi-Fi and the accepted audiovisual feedback. Preserve the old installation backup and user settings; do not run its uninstaller while the new version owns shared identities.

@@ -1,21 +1,5 @@
 [
   {
-    "package": "CoreJ2K",
-    "version": "2.4.2.112",
-    "license": "BSD-3-Clause",
-    "copyright": "Copyright 漏 1999-2000 JJ2000 Partners.Copyright 漏 2007-2012 Jason S. Clary. Copyright 漏 2013-2018 Anders Gustafsson, Cureos AB. Copyright 漏 Sjofn LLC 2024-2026. All rights reserved.",
-    "licenseUrl": "https://licenses.nuget.org/BSD-3-Clause",
-    "repository": null
-  },
-  {
-    "package": "CoreJ2K.Windows",
-    "version": "2.4.2.112",
-    "license": "BSD-3-Clause",
-    "copyright": "Copyright 漏 1999-2000 JJ2000 Partners.Copyright 漏 2007-2012 Jason S. Clary. Copyright 漏 2013-2018 Anders Gustafsson, Cureos AB. Copyright 漏 Sjofn LLC 2024-2026. All rights reserved.",
-    "licenseUrl": "https://licenses.nuget.org/BSD-3-Clause",
-    "repository": null
-  },
-  {
     "package": "Microsoft.Extensions.Configuration",
     "version": "8.0.0",
     "license": "MIT",

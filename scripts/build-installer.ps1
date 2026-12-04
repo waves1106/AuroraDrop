@@ -10,7 +10,7 @@
 #   nekodrop.exe (client), NekoDropService.exe (service), install/uninstall scripts
 # -Offline skips the downloads (Python embeddable, TAP-Windows) and uses what
 # build\downloads already holds.
-param([switch]$Offline, [string]$PythonVersion = '3.12.8', [string]$TapVersion = '9.24.7-I601')
+param([switch]$Offline, [string]$PythonVersion = '3.12.8')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -117,6 +117,7 @@ Copy-Item "$repo/build/signing/AuroraSigning.dll", "$repo/installer/native-signi
 
 
 'service and client'
+& "$PSScriptRoot/build-jpeg2000.ps1" -OutDir "$repo/build/spectral"
 # Self-contained with a shared .NET 8 runtime in $stage (no compressed single-file
 # bundles): avoids shipping two copies of CoreCLR/BCL and lets Windows memory-map
 # assemblies as shared MEM_IMAGE instead of decompressing them into private RAM.
@@ -185,13 +186,9 @@ foreach ($script in 'install.ps1', 'uninstall.ps1', 'restore.ps1', 'report.ps1')
 
 'downloads'
 $py = "$downloads\python-$PythonVersion-embed-amd64.zip"
-$tap = "$downloads\tap-windows-$TapVersion.exe"
 if (-not $Offline) {
   if (-not (Test-Path $py)) {
     Invoke-WebRequest "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip" -OutFile $py -UseBasicParsing
-  }
-  if (-not (Test-Path $tap)) {
-    Invoke-WebRequest "https://build.openvpn.net/downloads/releases/tap-windows-$TapVersion-Win10.exe" -OutFile $tap -UseBasicParsing
   }
 }
 if (Test-Path $py) {
@@ -209,13 +206,7 @@ if (Test-Path $py) {
   & "$PSScriptRoot\stage-quickshare.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
   & "$PSScriptRoot\stage-huawei.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
 } else { '  (no Python embeddable: the client falls back to a Python on PATH)' }
-if (Test-Path $tap) {
-  $sig = Get-AuthenticodeSignature $tap
-  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'OpenVPN') {
-    throw "tap-windows installer is not validly signed by OpenVPN: $($sig.Status)"
-  }
-  Copy-Item $tap "$stage\tap-windows.exe"
-}
+# TAP-Windows is an independently installed official prerequisite, not a payload.
 
 'licenses'
 New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null

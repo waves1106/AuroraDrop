@@ -1,13 +1,13 @@
 # AuroraDrop 1.0.1 candidate — Binary release closure (unreleased)
 
-This candidate changes installer signing and release evidence only. It does not upgrade the running installation. The public v1.0.0 source tag is unchanged; changed sources will use a new version when cleared.
+The v1.0.1 candidate resolves the remaining distribution blockers with two limited changes: official TAP-Windows with Utilities becomes an independently installed prerequisite, and BSD-2-Clause OpenJPEG 2.5.4 replaces CoreJ2K for notification-icon decoding. Preflight stops before changes if TAP tools are missing or invalid. Concurrent Wi-Fi selection/ownership and the communication stack are retained. The public v1.0.0 source tag is unchanged.
 
 - Removed redistribution of SDK SignTool and its companion packaging/signing DLL group.
 - Added a source-built native helper using System32 Windows signing APIs, with DLL/CAT/MSIX cryptographic verification, catalog-member checks and installer preflight.
 - Retained nonexportable per-machine installation keys, service ownership checks, backups and rollback behavior.
 - Added isolated signing/tamper tests, Windows PowerShell 5.1 STA interoperability coverage, fixed-revision source/patch exports and additional original notices.
 
-**Not a stable binary release.** TAP installer source correspondence and CoreJ2K/JJ2000 license clarification remain open. See [audit](BINARY-RELEASE-AUDIT.md). Local archive integrity and regression success do not close legal gates. No binaries or personal audio are uploaded while these remain unresolved.
+**Pending manual acceptance.** TAP installers/utilities/driver binaries and CoreJ2K are no longer redistributed. Verify the new installation/signing path, JP2 notification preview, bidirectional transfer and concurrent Wi-Fi before stable publication. The final release uses v1.0.1 with corresponding source and SHA-256 checksums. GPU Shader, audiovisual interactions, default settings, GPL v2 and author acknowledgements remain unchanged. No personal audio is included.
 
 # AuroraDrop v1.0.0 — Aurora Symphony (source snapshot)
 

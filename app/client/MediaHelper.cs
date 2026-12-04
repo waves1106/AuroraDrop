@@ -284,11 +284,9 @@ public static partial class MediaHelper
         return c;
     }
 
-    static bool _j2kReady;
-
     /// <summary>
     /// Ensures a preview icon saved from AirDrop Ask's FileIcon is toast-ready (.jpg/.png).
-    /// Decodes Apple's JPEG 2000 (.jp2) icons via CoreJ2K.Windows; returns null if unreadable.
+    /// Decodes Apple's JPEG 2000 (.jp2) icons via bounded OpenJPEG; returns null if unreadable.
     /// </summary>
     public static string? PrepareToastPreview(string? path)
     {
@@ -299,16 +297,12 @@ public static partial class MediaHelper
             var target = Path.ChangeExtension(path, ".jpg");
             if (Path.GetExtension(path).Equals(".jp2", StringComparison.OrdinalIgnoreCase))
             {
-                if (!_j2kReady)
-                {
-                    CoreJ2K.Util.ImageFactory.Register(new CoreJ2K.Util.WindowsBitmapImageCreator());
-                    _j2kReady = true;
-                }
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                var img = CoreJ2K.J2kImage.FromStream(fs);
-                using var bmp = img.As<System.Drawing.Bitmap>();
-                if (bmp is null) return null;
-                bmp.Save(target, System.Drawing.Imaging.ImageFormat.Jpeg);
+                var bitmap = Jpeg2000Decoder.Decode(path);
+                if (bitmap is null) return null;
+                var encoder = new JpegBitmapEncoder { QualityLevel = 75 };
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
+                encoder.Save(output);
                 return target;
             }
             var wic = TryLoadBitmap(path);
