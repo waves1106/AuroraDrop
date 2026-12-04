@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -31,12 +31,11 @@ public sealed class AuroraOptions
     public bool ClickDismiss { get; set; } = true;
     public bool Sound { get; set; } = true;
     public double Volume { get; set; } = .65;
-    public string SoundPath { get; set; } = LocalSoundPath;
-    public static string LocalSoundPath
-    {
-        get { try { using var doc=JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"aurora.local.json"))); return doc.RootElement.GetProperty("soundPath").GetString() ?? PersonalDefaultSound; } catch(Exception) { return PersonalDefaultSound; } }
-    }
-    public static string PersonalDefaultSound => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AuroraDrop","Sounds","AuroraResonance.mp3");
+    public string SoundPath { get; set; } = DefaultSound;
+    public static string DefaultSound => Path.Combine(AppContext.BaseDirectory,"Sounds","Completion.wav");
+    public static string DefaultArrival => Path.Combine(AppContext.BaseDirectory,"Sounds","Arrival.wav");
+    public static string PersonalDefaultSound => DefaultSound;
+    public static string ResolveSound(string path,bool arrival=false)=>File.Exists(path)?path:arrival?DefaultArrival:DefaultSound;
     public string SendKey { get; set; } = "Ctrl+Alt+Shift+D";
     public string AcceptKey { get; set; } = "Ctrl+Alt+Shift+A";
     public string RejectKey { get; set; } = "Ctrl+Alt+Shift+R";

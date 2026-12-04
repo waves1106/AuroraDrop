@@ -71,8 +71,14 @@ public sealed class AuroraRender : IDisposable
         Marshal.ThrowExceptionForHR(spectral_create(bounds.X,bounds.Y,bounds.Width,bounds.Height,shader,out _renderer));
         Update();_settingsTimer.Start();
     }
-    void Update()
+    public event Action<Exception>? Failed;
+    internal long LastSettingsUpdateAt { get; private set; }=Environment.TickCount64;
+    [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern void spectral_inject_failure(IntPtr renderer,int code);
+    internal void InjectFailure(int code){if(_renderer!=IntPtr.Zero)spectral_inject_failure(_renderer,code);}
+    void Update(){try{UpdateCore();}catch(Exception e){_settingsTimer.Stop();System.Windows.Application.Current.Dispatcher.BeginInvoke(()=>Failed?.Invoke(e));}}
+    void UpdateCore()
     {
+        LastSettingsUpdateAt=Environment.TickCount64;
         if(_renderer==IntPtr.Zero)return;
         var s=_options.Spectral;
         _hollow+=(Hollow?1-_hollow:-_hollow)*.15;

@@ -128,6 +128,7 @@ public sealed class Engine
     }
 
     public void Look(bool on) => Send(new JsonObject { ["do"] = "look", ["on"] = on });
+    public void DiscoveryHealth(bool reset=false) => Send(new JsonObject { ["do"] = "discovery-status", ["reset"] = reset });
     public bool Answer(string id, bool accept) => Send(new JsonObject { ["do"] = "answer", ["id"] = id, ["accept"] = accept });
     public void Cancel(string id) => Send(new JsonObject { ["do"] = "cancel", ["id"] = id });
 

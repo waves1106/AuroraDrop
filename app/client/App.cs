@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -17,6 +17,8 @@ public sealed class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Contains("--harmony-stability-test")) return Aurora.HarmonyStabilityValidation.Run(args);
+        if (args.Contains("--harmony-interaction-test")) return Aurora.HarmonyValidation.Run(args);
         if (args.Contains("--symphony-selftest")) return Aurora.SymphonyValidation.Tests(args);
         if (args.Contains("--symphony-golden")) return Aurora.SymphonyValidation.Golden(args);
         if (args.Contains("--symphony-evidence")) return Aurora.SymphonyValidation.Evidence(args);
@@ -87,6 +89,8 @@ public sealed class App : Application
     QuickModeSelection? _quickModes;
     internal QuickModeSelection QuickModes => _quickModes ??= new(Service.SetModeAsync, Service.RequestStatus);
     public Aurora.AuroraController? AuroraUi { get; private set; }
+    public string DiscoveryStatus { get; private set; }="接收发现尚未检查；本机广播状态不能证明 iPhone 已发现电脑";
+    public void RefreshDiscovery(bool reset=false){if(Engine.Running){Engine.DiscoveryHealth(reset);DiscoveryStatus=reset?"已请求重新初始化发现 socket；文件传输继续":"正在检查接收广播…";}else DiscoveryStatus="AirDrop 协议引擎未运行，请检查服务、接收可见性和 AWDL 接口";}
     public Engine Engine { get; } = new();
     public MtaEngine Mta { get; } = new();
     public LocalSendEngine LocalSend { get; } = new();
@@ -200,12 +204,13 @@ public sealed class App : Application
         try { Shell.Register(Settings.StartWithWindows); } catch (Exception) { }
         ApplyTheme();
         AuroraUi = new(Aurora.AuroraOptions.Load(), Model.Files, Model.Devices, Answer, SendTo, CancelAuroraTask, openSend: ShowSendWindow);
+        AuroraUi.FaultLogged+=EngineLog;
         AuroraUi.Resonance.StatusChanged+=()=>{if(AuroraUi.Resonance.LastError.Length>0)EngineLog("Aurora Resonance: "+AuroraUi.Resonance.LastError);};
         AuroraUi.PresentationChanged += () =>
         {
             foreach (var request in _requests.Values)
             {
-                if (AuroraUi.Options.Enabled && AuroraUi.Options.ReceiveAnimation) DetachAsk(request); else AttachAsk(request);
+                if (AuroraUi.RuntimeAvailable && AuroraUi.Options.Enabled && AuroraUi.Options.ReceiveAnimation) DetachAsk(request); else AttachAsk(request);
             }
         };
         CreateTray();
@@ -767,10 +772,10 @@ public sealed class App : Application
     /// <summary>The share sheet: what is being sent, and who to send it to.</summary>
     public void ShowSendWindow()
     {
-        if (AuroraUi is { Options.Enabled: true, Options.SendAnimation: true } aurora)
+        if (AuroraUi is { RuntimeAvailable: true, Options.Enabled: true, Options.SendAnimation: true } aurora)
         {
             Service.Wake(); LookForAirDrop(true); Mta.Look(true); LocalSend.Look(true); QuickShare.Look(true); Huawei.Look(true);
-            aurora.ShowSend(); return;
+            aurora.ShowSend(); if(aurora.RuntimeAvailable)return;
         }
         Service.Wake();
         if (_send is null)
@@ -1296,7 +1301,7 @@ public sealed class App : Application
     /// or engine id names, or one put there for it (the sender was not among the
     /// devices found). The name is display only, never an identity.
     /// </summary>
-    void AttachAsk(Request r) { if (AuroraUi is not { Options.Enabled: true, Options.ReceiveAnimation: true }) DeviceRoster.Attach(Model.Devices, r); }
+    void AttachAsk(Request r) { if (AuroraUi is not { RuntimeAvailable: true, Options.Enabled: true, Options.ReceiveAnimation: true }) DeviceRoster.Attach(Model.Devices, r); }
 
     void DetachAsk(Request r)
     {
@@ -1468,6 +1473,11 @@ public sealed class App : Application
 
     void OnEngine(JsonObject o)
     {
+        if((string?)o["event"]=="discovery-health"){
+            var sockets=o["sockets"] as System.Text.Json.Nodes.JsonArray;
+            DiscoveryStatus=sockets is null||sockets.Count==0?"尚无接收广播：请检查接收可见性、AWDL 接口与协议引擎。":string.Join("；",sockets.OfType<JsonObject>().Select(s=>$"{((string?)s["role"]=="Announcer"?"接收广播":"附近设备查询")}：{((bool?)s["workerAlive"]==true?"运行中":"已停止")}，连续发送失败 {(int?)s["failures"]??0} 次"))+"。广播正常不等同于 iPhone 已发现此电脑，请继续真机验证。";
+            EngineLog(DiscoveryStatus);return;
+        }
         var ev = (string?)o["event"];
         var id = (string?)o["id"] ?? "";
         try
@@ -1611,7 +1621,7 @@ public sealed class App : Application
                 }
                 else
                 {
-                    if (AuroraUi is not { Options.Enabled: true, Options.ReceiveAnimation: true }) Shell.AskToast(id, sender, what, preview, allowAlways: !isBridge);
+                    if (AuroraUi is not { RuntimeAvailable: true, Options.Enabled: true, Options.ReceiveAnimation: true }) Shell.AskToast(id, sender, what, preview, allowAlways: !isBridge);
                 }
                 break;
             }

@@ -43,7 +43,7 @@ struct Renderer {
     double validationClock=-1;
     double activationAnchor=-1;
     std::wstring capture;std::shared_ptr<std::promise<HRESULT>> captureDone;
-    std::atomic<HRESULT> failure{S_OK};
+    std::atomic<HRESULT> failure{S_OK},injectedFailure{S_OK};
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;ComPtr<IDXGISwapChain1> swap;
     ComPtr<IDCompositionDevice> composition;ComPtr<IDCompositionTarget> target;ComPtr<IDCompositionVisual> visual;
     ComPtr<ID3D11RenderTargetView> view;ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> constants;
@@ -86,6 +86,9 @@ struct Renderer {
         for(auto& q:queries){D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT,0};check(device->CreateQuery(&qd,&q.disjoint));qd.Query=D3D11_QUERY_TIMESTAMP;check(device->CreateQuery(&qd,&q.start));check(device->CreateQuery(&qd,&q.end));q.pending=false;}
     }
     void release(){
+        if(target)target->SetRoot(nullptr);
+        if(visual)visual->SetContent(nullptr);
+        if(composition)composition->Commit();
         if(context){context->ClearState();context->Flush();}
         for(auto& q:queries){q.disjoint.Reset();q.start.Reset();q.end.Reset();q.pending=false;}
         constants.Reset();vs.Reset();ps.Reset();view.Reset();visual.Reset();target.Reset();composition.Reset();swap.Reset();context.Reset();device.Reset();
@@ -156,8 +159,9 @@ struct Renderer {
                 context->End(q.end.Get());context->End(q.disjoint.Get());q.pending=true;queryIndex=(queryIndex+1)%queries.size();
                 std::wstring path;std::shared_ptr<std::promise<HRESULT>> saved;{std::lock_guard lock(mutex);path.swap(capture);saved.swap(captureDone);}
                 if(saved)saved->set_value(save(path));
-                auto hr=swap->Present(1,0);
-                if(hr==DXGI_ERROR_DEVICE_REMOVED||hr==DXGI_ERROR_DEVICE_RESET){release();initialize();{std::lock_guard lock(mutex);stats.deviceRestarts++;}continue;}
+                auto injected=injectedFailure.exchange(S_OK);
+                auto hr=FAILED(injected)?injected:swap->Present(1,0);
+                if(hr==DXGI_ERROR_DEVICE_REMOVED||hr==DXGI_ERROR_DEVICE_RESET){if(stats.deviceRestarts>=2)check(hr);if(WaitForSingleObject(stop,500)==WAIT_OBJECT_0)break;release();initialize();{std::lock_guard lock(mutex);stats.deviceRestarts++;}continue;}
                 check(hr);totalFrames++;DXGI_FRAME_STATISTICS fs{};auto statistic=swap->GetFrameStatistics(&fs);
                 auto end=Clock::now();{std::lock_guard lock(mutex);stats.frames++;stats.elapsed=std::chrono::duration<double>(end-start).count();
                     if(!first){if(intervals.size()==16384)intervals.erase(intervals.begin(),intervals.begin()+8192);intervals.push_back(std::chrono::duration<double,std::milli>(end-previous).count());}first=false;previous=end;
@@ -172,6 +176,7 @@ struct Renderer {
     }
 };
 extern "C" {
+__declspec(dllexport) void spectral_inject_failure(void* pointer,HRESULT code){if(pointer)static_cast<Renderer*>(pointer)->injectedFailure=code;}
 __declspec(dllexport) HRESULT spectral_create(int x,int y,int width,int height,const wchar_t* shader,void** output){
     if(!output||!shader||width<1||height<1)return E_INVALIDARG;*output=nullptr;
     try{auto r=std::make_unique<Renderer>(x,y,width,height,shader);std::promise<HRESULT> ready;auto future=ready.get_future();r->worker=std::thread(&Renderer::run,r.get(),std::move(ready));auto hr=future.get();if(FAILED(hr))return hr;*output=r.release();return S_OK;}catch(...){return E_FAIL;}

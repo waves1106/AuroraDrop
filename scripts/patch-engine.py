@@ -2175,3 +2175,7 @@ _hook('engine.py', [
         '                            address=peer.address)' + NL,
     ),
 ], 'peer=accepted.address', 'sender address on transfer events')
+
+
+import runpy
+runpy.run_path(str(pathlib.Path(__file__).with_name('patch-discovery.py')))
