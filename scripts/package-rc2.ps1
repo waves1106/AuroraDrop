@@ -20,6 +20,8 @@ $msix=Join-Path $OutDir 'nekodrop-shell.msix'
 & (Join-Path (Split-Path $tools.SignTool) 'makeappx.exe') pack /nv /d $sparse /p $msix
 if($LASTEXITCODE){throw 'Sparse package failed'}
 Copy-Item -LiteralPath $msix -Destination "$stage/shell/nekodrop-shell.msix" -Force
+Copy-Item -LiteralPath "$repo/docs/harmony-rc2" -Destination "$stage/rc2-reports" -Recurse
+[IO.File]::WriteAllText("$stage/README-INSTALL.txt","AuroraDrop v1.0.2-rc.2 - LOCAL CANDIDATE, NO-GO. Full runtime, not portable. Read rc2-reports/REPORT.zh-CN.md. Includes original CC0 default sounds. Keep the complete Setup delivery folder and use Start-AuroraDrop-Setup.cmd for guided prerequisites and explicit migration. Never publish before all P0 acceptance is complete.")
 $commit=(& git -C $repo rev-parse HEAD).Trim()
 @{sourceCommit=$commit;candidate='1.0.2-rc.2';gate='NO-GO';baseRuntime=$RuntimeStage;driverRedistributionChanged=$false} | ConvertTo-Json | Set-Content "$stage/BUILD-PROVENANCE.json" -Encoding utf8
 foreach($name in @('Start-AuroraDrop-Setup.ps1','Setup-Prerequisites.ps1')){Copy-Item "$repo/scripts/$name" $OutDir}
