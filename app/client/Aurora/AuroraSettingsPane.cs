@@ -13,6 +13,7 @@ public sealed class AuroraSettingsPane : StackPanel
     AuroraOptions _draft;
     AuroraResonance? _audition;
     public AuroraOptions Draft=>_draft;
+    public void StopAudition(){_audition?.Dispose();_audition=null;}
     public AuroraSettingsPane(AuroraController controller){_controller=controller;_draft=VisualParameters.Clone(controller.Options);_draft.Symphony.Validate();Build();Unloaded+=(_,_)=>{_audition?.Dispose();_audition=null;};}
     void Card(string title,Action<StackPanel> fill,bool folded=false){var body=new StackPanel();
         if(!folded){var heading=new TextBlock{Text=title,Margin=new Thickness(0,0,0,10)};heading.SetResourceReference(StyleProperty,"T13S");body.Children.Add(heading);}

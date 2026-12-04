@@ -31,7 +31,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         HotkeyRecorder.Captured+=combo=>{_hotkeyKeys=combo;if(combo.Length==0)HotkeyBox.IsChecked=false;};
         Native.Chrome(this);
-        Closing+=(_,e)=>{if(!A.IsQuitting){e.Cancel=true;A.Service.Reply-=OnCardsReply;Hide();}};
+        Closing+=(_,e)=>{_auroraPane?.StopAudition();if(!A.IsQuitting){e.Cancel=true;A.Service.Reply-=OnCardsReply;Hide();}};
         Closed+=(_,_)=>A.Service.Reply-=OnCardsReply;
         Reload(tab);
     }
