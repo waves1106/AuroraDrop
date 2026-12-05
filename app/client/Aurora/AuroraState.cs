@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -31,12 +31,23 @@ public sealed class AuroraOptions
     public bool ClickDismiss { get; set; } = true;
     public bool Sound { get; set; } = true;
     public double Volume { get; set; } = .65;
-    public string SoundPath { get; set; } = LocalSoundPath;
-    public static string LocalSoundPath
-    {
-        get { try { using var doc=JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"aurora.local.json"))); return doc.RootElement.GetProperty("soundPath").GetString() ?? PersonalDefaultSound; } catch(Exception) { return PersonalDefaultSound; } }
+    public string SoundPath { get; set; } = DefaultSound;
+    public static string DefaultSound => Path.Combine(AppContext.BaseDirectory,"Sounds","Completion.mp3");
+    public static string DefaultArrival => Path.Combine(AppContext.BaseDirectory,"Sounds","Arrival.wav");
+    public static string PersonalDefaultSound => DefaultSound;
+    public static string ResolveSound(string path,bool arrival=false){
+        if(File.Exists(path))return path;
+        var builtIn=arrival?DefaultArrival:DefaultSound;
+        return File.Exists(builtIn)?builtIn:Path.Combine(AppContext.BaseDirectory,"Sounds",arrival?"Arrival.wav":"Completion.wav");
     }
-    public static string PersonalDefaultSound => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AuroraDrop","Sounds","AuroraResonance.mp3");
+    static bool WasGeneratedDefault(string path,bool arrival){
+        try{
+            var old=Path.Combine(AppContext.BaseDirectory,"Sounds",arrival?"Arrival.wav":"Completion.wav");
+            if(!string.Equals(Path.GetFullPath(path),old,StringComparison.OrdinalIgnoreCase)||!File.Exists(old))return false;
+            using var stream=File.OpenRead(old);var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+            return hash==(arrival?"B31FDCCBB7B93D7C51FDBE88D8FAE78DF0450274130D1DC22718AA4E917311FC":"E61A4F0EBE15F5CF551A1472FD7CEF61BD0585288640BCA64BDC2394DFD699DB");
+        }catch(Exception){return false;}
+    }
     public string SendKey { get; set; } = "Ctrl+Alt+Shift+D";
     public string AcceptKey { get; set; } = "Ctrl+Alt+Shift+A";
     public string RejectKey { get; set; } = "Ctrl+Alt+Shift+R";
@@ -45,7 +56,7 @@ public sealed class AuroraOptions
     public static string ConfigPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AuroraDrop", "aurora.json");
     public static AuroraOptions Load(string? path=null)
     {
-        try { var o=JsonSerializer.Deserialize<AuroraOptions>(File.ReadAllText(path??ConfigPath)) ?? new();if(string.IsNullOrWhiteSpace(o.SoundPath)&&File.Exists(PersonalDefaultSound))o.SoundPath=PersonalDefaultSound;o.Symphony??=new();o.Symphony.Validate();VisualParameters.Validate(o);return o; }
+        try { var o=JsonSerializer.Deserialize<AuroraOptions>(File.ReadAllText(path??ConfigPath)) ?? new();if(string.IsNullOrWhiteSpace(o.SoundPath)||WasGeneratedDefault(o.SoundPath,false))o.SoundPath=DefaultSound;o.Symphony??=new();if(WasGeneratedDefault(o.Symphony.ArrivalPath,true))o.Symphony.ArrivalPath=DefaultArrival;o.Symphony.Validate();VisualParameters.Validate(o);return o; }
         catch (Exception) { return new(); }
     }
     public void Save(string? path=null)
@@ -58,6 +69,7 @@ public sealed class AuroraOptions
 }
 public sealed class AuroraTask
 {
+    internal long Sequence { get; set; }
     public required string Id { get; init; }
     public bool Receive { get; init; }
     public string Peer { get; set; } = "";
@@ -99,17 +111,19 @@ public sealed class AuroraTask
 /// <summary>Only real engine events enter here in production. UI visibility has no engine side effects.</summary>
 public sealed class AuroraCoreAdapter
 {
+    long _sequence;
     public Dictionary<string, AuroraTask> Tasks { get; } = new(StringComparer.Ordinal);
     public event Action<AuroraTask>? Changed;
     public event Action<AuroraTask>? Received;
     public event Action<AuroraTask>? Completed;
     public event Action<AuroraTask>? Activated;
+    void PruneCompleted(){var old=Tasks.Values.Where(t=>t.Terminal).OrderBy(t=>t.Sequence).ToArray();foreach(var task in old.Take(Math.Max(0,old.Length-256)))Tasks.Remove(task.Id);}
     static string S(JsonObject o, string k) => (string?)o[k] ?? "";
     static double N(JsonObject o, string k) => double.TryParse(o[k]?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) ? Math.Max(0,n) : 0;
     public void StartSend(string id, string peer, IEnumerable<string> files)
     {
-        var t = new AuroraTask { Id=id, Peer=peer, Receive=false, Summary=string.Join(" · ", files.Select(Path.GetFileName)), Phase=TaskPhase.AwaitingAcceptance };
-        Tasks[id] = t; Changed?.Invoke(t);
+        var t = new AuroraTask { Sequence=++_sequence, Id=id, Peer=peer, Receive=false, Summary=string.Join(" · ", files.Select(Path.GetFileName)), Phase=TaskPhase.AwaitingAcceptance };
+        PruneCompleted();Tasks[id] = t; Changed?.Invoke(t);
     }
     public bool Answer(string id, bool accept)
     {
@@ -123,7 +137,7 @@ public sealed class AuroraCoreAdapter
         if (!Tasks.TryGetValue(id,out var t))
         {
             if (ev == "send") return;
-            t=new AuroraTask { Id=id, Receive=true }; Tasks.Add(id,t);
+            t=new AuroraTask { Sequence=++_sequence, Id=id, Receive=true }; Tasks.Add(id,t);
         }
         if (t.Terminal) return;
         switch(ev)
@@ -158,6 +172,6 @@ public sealed class AuroraCoreAdapter
         if(t.Phase==TaskPhase.Completed)t.CompletedAt=SymphonyTimeline.Now;
         Changed?.Invoke(t);
         if(ev=="asked"&&!t.ArrivalSignalled){t.ArrivalSignalled=true;Activated?.Invoke(t);}
-        if(t.Phase==TaskPhase.Completed)Completed?.Invoke(t);
+        if(t.Phase==TaskPhase.Completed)Completed?.Invoke(t);PruneCompleted();
     }
 }

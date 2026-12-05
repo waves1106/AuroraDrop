@@ -9,6 +9,7 @@ $destination=Join-Path $OutDir 'AuroraDrop.iss'
 if(Test-Path -LiteralPath $destination){throw "Preserving existing ISS: $destination"}
 $iss=Get-Content -LiteralPath "$repo/installer/nekodrop.iss" -Raw
 $iss=$iss.Replace('#define AppVersion "2.6.0"',('#define AppVersion "'+$Version+'"'))
+$iss=$iss.Replace('AppVersion={#AppVersion}',('AppVersion={#AppVersion}'+"`r`n"+'AppVerName=AuroraDrop {#AppVersion} - Aurora Harmony'+"`r`n"+'VersionInfoVersion='+($Version.Split('-')[0])+'.0'+"`r`n"+'VersionInfoProductVersion='+$Version))
 $iss=$iss.Replace('AppName=nekodrop','AppName=AuroraDrop').Replace('AppPublisher=nekodrop project','AppPublisher=AuroraDrop - Based on nekodrop')
 $iss=$iss.Replace('DefaultDirName={autopf}\nekodrop','DefaultDirName={autopf}\AuroraDrop').Replace('AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}','AppId={{AB3B5808-BC3D-40BC-9492-497A9A141A04}')
 $iss=$iss.Replace('OutputBaseFilename=nekodrop-{#AppVersion}-setup','OutputBaseFilename=AuroraDrop-v{#AppVersion}-Setup-x64').Replace('OutputDir=..\build',"OutputDir=$OutDir")

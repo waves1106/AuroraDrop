@@ -1,29 +1,15 @@
-# Installation and controlled migration
+# Installation — AuroraDrop v1.0.2 — Aurora Harmony
 
-v1.0.1 requires official TAP-Windows with Utilities installed separately in the default TAP-Windows directory. The accepted environment uses 9.24.7.601 from the [official OpenVPN server](https://build.openvpn.net/downloads/releases/). AuroraDrop neither bundles nor downloads that installer. Do not change a working dependency solely to install this release. Missing or invalid prerequisites stop preflight before changes. See [release status](../SOURCE-AVAILABILITY.md).
+The intended full installer is AuroraDrop-v1.0.2-Setup-x64.exe. Download all release assets from the official AuroraDrop GitHub Release and verify SHA256SUMS.txt.
 
-## Before installation
+1. Save active transfers and back up the current application/settings. Keep the existing NekoDrop/AuroraDrop directory until migration is verified.
+2. Double-click Setup, approve Windows elevation and choose the installation directory.
+3. Setup installs required bundled TAP 9.27.0 and Utilities offline. No manual dependency download or PowerShell command is needed. Compatible newer drivers are reused. Bundled private tools cover missing Utilities without downgrading another VPN's driver.
+4. Approve shared NekoDrop service migration or shared TAP repair only when intended. Refusing consent stops before those changes. Original paths and ownership/recovery records are retained.
+5. Start AuroraDrop, check the selected wireless mode and perform an actual transfer. The public CC0 arrival sound and haruudu completion are already configured defaults; optional custom audio and mute are in Settings.
 
-Save active work and transfers. Confirm supported hardware. Retain an offline copy of the original vendor Wi-Fi driver and a known-good recovery route. Back up both application directories and ordinary settings without overwriting the only copy. Keep private Apple ID and network material on your own machine.
+Do not run the previous application's uninstaller while the new installation owns shared service, certificate, driver or Shell identities. AuroraDrop uninstallation does not invoke TAP's global delete-all/uninstaller to remove other VPN adapters. See RECOVERY.md.
 
-AuroraDrop uses the shared `NekoDropService`, register-proxy driver, driver-signing certificate, nekodrop Shell identity and upstream communication configuration. Administrator approval may be required and networking can be interrupted. Do not run a previous version's uninstaller to clean only one application directory.
+The runtime ZIP is complete but not portable. Copying a few DLLs is not an upgrade. Preserve user configuration and custom audio. Record the build identity and logs for any failure; do not post private credentials or unredacted account/network material.
 
-## Existing nekodrop or RC installations
-
-Exit clients normally. Check the service binary path and keep the original directory intact. The installer rejects a nonempty target without a valid completion record, even when a service switch is permitted. Never forge that record. A working old installation can lack the newer record; this does not mean its files are disposable.
-
-Only after verifying a complete backup, an intentional manual migration can preserve the whole old directory under a new archive name and use a fresh target. Do not delete its contents or shared certificates. If the user cancels migration, restore the original directory name before resuming use. An existing completion record and shared service must agree before an in-place transaction is allowed.
-
-The native x64 launcher/preflight validates required system tools, administrator state and actual temporary paths before mutations. Inspect its logs; setting TEMP alone is not proof of correct extraction after UAC. Review the configured target and explicit shared-service switch. Keep logs if any check fails.
-
-## After installation
-
-Check the completion record, product version, service path and Windows network first. Start only the intended client. Import audio through Settings → UI if desired. Verify actual sending and receiving, hiding/restoring, shortcuts and network concurrency on your own hardware.
-
-A full payload ZIP is not portable and does not perform service/driver/Shell configuration. Manual copying of a few DLLs is not a supported upgrade method. [Recovery](RECOVERY.md).
-
-## Launching v1.0.1
-
-Keep Start-AuroraDrop-Setup.ps1 beside Setup. Run it with -Setup pointing to the executable and -Target pointing to the intended installation directory. The default mode checks prerequisites; add -Install for the intentional installation after backup. It elevates before creating its protected temporary root and records actual paths/architecture in a fresh adjacent work directory. Direct Setup launch is rejected without that verified root. The launcher never requests a shared-service switch.
-
-After installation, confirm the completion record and service path, image notification preview, transfers in each direction, concurrent Wi-Fi and audiovisual feedback. Final release acceptance has already passed on the maintainer's machine. Preserve the old installation backup and user settings; do not run its uninstaller while the new version owns shared identities.
+Developer Manual Acceptance reports installation/upgrade 7/7 and clean-VM 5/5 PASS. Detailed VM evidence and manual long-run timestamps are awaiting corroboration. See release-v1.0.2/DEVELOPER-MANUAL-ACCEPTANCE.md; this statement is not an automated installation log.

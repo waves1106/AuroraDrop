@@ -1,25 +1,32 @@
-# AuroraDrop v1.0.1 — Aurora Symphony
+# AuroraDrop v1.0.2 — Aurora Harmony
 
-The first official public binary release of AuroraDrop. Final manual real-device acceptance has passed, including installation, bidirectional transfers, concurrent Wi-Fi, notification previews and the accepted audiovisual interactions.
+AuroraDrop is a UI and immersive audiovisual experience enhancement built upon NekoDrop.
 
-AuroraDrop builds on [nekodrop](https://github.com/zheznanohana/nekodrop) v2.6.0. Thanks to original author [@zheznanohana](https://github.com/zheznanohana) and all upstream contributors. The original GPL v2 license and author acknowledgements are preserved.
+## Highlights
 
-## Downloads
+- **All-in-one offline installer:** a single Windows x64 EXE with built-in TAP-Windows 9.27.0 and Utilities. Automatic dependency installation requires no dependency website visit or PowerShell command.
+- **Improved floating orb interactions:** native multi-file selection, correct foreground ownership and protection against repeated dialog entry.
+- **Enhanced audiovisual experience:** preserve GPU spectral animation, send/receive feedback, customization, mute and sound/visual synchronization.
+- **Improved GPU resource management:** bounded window/swap-chain reuse and controlled recovery without permanently disabling the user's animation preference.
+- **Enhanced AirDrop discovery reliability:** selected upstream mDNS recovery and discovery diagnostics.
+- **Safer installation and migration:** NekoDrop shared-service migration, ownership tracking and protection against silently downgrading shared TAP drivers.
+- **Selected upstream NekoDrop v2.6.6 improvements:** this distribution remains based on v2.6.0 with selected fixes through v2.6.6, not a complete baseline upgrade.
 
-- **AuroraDrop-v1.0.1-Setup-x64.exe** — Windows x64 installer.
-- **Start-AuroraDrop-Setup.ps1** — required setup launcher; elevates before selecting a protected temporary root and retains logs. Keep it beside Setup. Direct Setup launch without that root is rejected.
-- **AuroraDrop-v1.0.1-x64.zip** — full installed-runtime payload; not portable.
-- **AuroraDrop-v1.0.1-Source.zip** — exact application source, fixed modified dependency snapshots, patches, build scripts, static libusb source/recipe, OpenJPEG source and original notices.
-- **SHA256SUMS.txt** — SHA-256 values for the four files above.
+## Public audio edition
 
-Install official TAP-Windows with Utilities independently before installation. An existing working supported dependency should be left unchanged. AuroraDrop does not redistribute or download the TAP installer. OpenJPEG 2.5.4 replaces CoreJ2K/JJ2000 for JPEG 2000 notification icons. SDK signing tools and personal demonstration audio are not bundled.
+With the maintainer's explicit authorization, this public release uses the existing original **CC0 arrival sound** as a temporary replacement for the requested HomePod recording. The HomePod recording is not distributed. **haruudu remains the default completion sound**, with its Pixabay license/source notice. Custom audio import and mute remain available. The complete local edition is preserved separately.
 
-## Validation and source
+## Validation and known limitations
 
-Release tag **v1.0.1** identifies the accepted source commit **e14f2988edb55e72c2814182bed72650a6ca4c91**, matching the source bundle and BUILD-PROVENANCE.json. These are the previously audited and manually accepted artifacts; they were not rebuilt for publication. [CI passed](https://github.com/waves1106/AuroraDrop/actions/runs/47266839101). Targeted checks cover 13 JP2 decoder cases, seven actual-client previews, native/WOW64 prerequisite lookup, archive integrity and every payload-file hash. The 672 protected runtime files and frozen renderer, signer and shaders match the accepted baseline.
+Developer Manual Acceptance reports **37/37 PASS**: installation/upgrade 7, UI/audiovisual 10, real transfers 9, stability 6, clean VM 5. This is a developer declaration, not generated test output. Original manual timestamps/build hashes and VM logs have not been independently corroborated. Automated and component long-run evidence is kept separate. Only the authorized public audio/packaging changes receive targeted smoke checks; prior unaffected tests are retained.
 
-The communication stack, concurrent Wi-Fi mechanism, GPU Shader, audiovisual interactions, defaults and user settings are unchanged. Installation preserves shared-service ownership guards, backups and rollback. Setup is unsigned; SmartScreen may display a prompt. Back up the accepted installation/settings before an intentional upgrade and do not run an old uninstaller while the new version owns shared service, certificate, driver and Shell identities.
+Normal render reuse remained bounded in recorded tests. NVIDIA capture-module handle growth on repeated forced device/swap-chain creation remains a known compatibility issue. Hardware support is adapter-specific; experimental Intel/Realtek paths are not universal guarantees. Some newer upstream URL/drag/theme and LocalSend response-address/cancellation behavior is not fully incorporated. Upstream NekoDrop automatic installers cannot overwrite this derivative. Setup is unsigned; Windows may show a SmartScreen prompt.
 
-See [installation](https://github.com/waves1106/AuroraDrop/blob/main/docs/INSTALLATION.md), [recovery](https://github.com/waves1106/AuroraDrop/blob/main/docs/RECOVERY.md), [source availability](https://github.com/waves1106/AuroraDrop/blob/main/SOURCE-AVAILABILITY.md) and [third-party notices](https://github.com/waves1106/AuroraDrop/blob/main/THIRD-PARTY-NOTICES.md).
+## Assets
 
-Anonymous downloads and SHA-256 checks passed for all five published assets. This release is marked Latest.
+- AuroraDrop-v1.0.2-Setup-x64.exe
+- AuroraDrop-v1.0.2-x64.zip — complete installed runtime, not portable
+- AuroraDrop-v1.0.2-Source.zip — complete corresponding public source and dependencies
+- SHA256SUMS.txt
+
+Thanks to [@zheznanohana](https://github.com/zheznanohana) and all [NekoDrop contributors](https://github.com/zheznanohana/nekodrop). The original GPL text, copyright, third-party licenses, corresponding source and modification records are retained. No blanket GPL/CC0 relicensing of third-party audio is asserted. v1.0.1 remains unchanged.

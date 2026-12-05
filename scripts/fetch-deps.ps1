@@ -1,4 +1,4 @@
-# Fetches what the build needs into third_party\ (not in this repository):
+﻿# Fetches what the build needs into third_party\ (not in this repository):
 #   winawdl         radio pipe, RTL8852CE radio, awdld (OWL), Wintun, AirDrop engine (MIT/GPL-2.0/GPL-3.0)
 #   devourer        winawdl's Realtek RTL8852CE user-mode radio library (GPL-2.0)
 #   ForbiddenItlwm  iwlwifi firmware and its licence (GPL-2.0 / Intel redistribution)
@@ -145,8 +145,13 @@ if (-not (Test-Path "$mingw\mingw64\bin\gcc.exe")) {
 }
 'winlibs MinGW (GCC 16.2.0)'
 
-$kit = "${env:ProgramFiles(x86)}\Windows Kits\10"
-if (-not (Test-Path "$kit\Include\wdf\umdf")) {
+$kitCandidates = @(
+  (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10,
+  (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10,
+  "${env:ProgramFiles(x86)}\Windows Kits\10"
+) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique
+$kit = $kitCandidates | Where-Object { Test-Path "$_\Include\wdf\umdf" } | Select-Object -First 1
+if (-not $kit) {
   $wdk = Join-Path $tp 'wdk-nuget'
   if (-not (Test-Path "$wdk\wdk\c")) {
     New-Item -ItemType Directory -Force $wdk | Out-Null

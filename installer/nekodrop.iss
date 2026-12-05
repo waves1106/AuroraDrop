@@ -84,9 +84,12 @@ Name: "desktop"; Description: "{cm:Desktop}"; Flags: unchecked
 Name: "clashegress"; Description: "{cm:ClashEgress}"; Flags: unchecked
 
 [Files]
+Source: "..\build\stage\bootstrap-offline.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
+Source: "..\build\stage\offline-tap.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
+Source: "..\build\stage\migration-journal.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
 Source: "..\build\stage\native-tools.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
 Source: "..\build\stage\preflight.ps1"; DestDir: "{tmp}\nekodrop-stage"; Flags: dontcopy
-Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Excludes: "native-tools.ps1,preflight.ps1"; Flags: recursesubdirs ignoreversion deleteafterinstall
+Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Excludes: "native-tools.ps1,preflight.ps1,migration-journal.ps1,offline-tap.ps1,bootstrap-offline.ps1"; Flags: recursesubdirs ignoreversion deleteafterinstall
 
 [Icons]
 ; The AppUserModelID lets Windows show nekodrop's notifications under its own name.
@@ -136,7 +139,9 @@ end;
 
 function GetCustomSetupExitCode: Integer;
 begin
-  if InstallFailed then
+  if BootstrapExitCode <> 0 then
+    Result := BootstrapExitCode
+  else if InstallFailed then
     Result := 1
   else
     Result := 0;

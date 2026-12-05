@@ -38,19 +38,20 @@ struct Metrics {
 };
 struct Renderer {
     int x,y,width,height;std::wstring shader;
-    std::thread worker;HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);HWND hwnd=nullptr;
+    std::thread worker;HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,nullptr),changed=CreateEventW(nullptr,FALSE,FALSE,nullptr);HWND hwnd=nullptr;
+    std::atomic<bool> visible{true},resetAnimation{false};
     std::mutex mutex;std::array<float,96> settings{};Metrics stats{};std::vector<double> intervals;
     double validationClock=-1;
     double activationAnchor=-1;
     std::wstring capture;std::shared_ptr<std::promise<HRESULT>> captureDone;
-    std::atomic<HRESULT> failure{S_OK};
+    std::atomic<HRESULT> failure{S_OK},injectedFailure{S_OK};
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;ComPtr<IDXGISwapChain1> swap;
     ComPtr<IDCompositionDevice> composition;ComPtr<IDCompositionTarget> target;ComPtr<IDCompositionVisual> visual;
     ComPtr<ID3D11RenderTargetView> view;ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> constants;
     struct Query {ComPtr<ID3D11Query> disjoint,start,end;bool pending=false;};
     std::array<Query,8> queries;size_t queryIndex=0;HANDLE latency=nullptr;
     Renderer(int px,int py,int w,int h,const wchar_t* file):x(px),y(py),width(w),height(h),shader(file){intervals.reserve(16384);}
-    ~Renderer(){if(worker.joinable()){SetEvent(stop);worker.join();}CloseHandle(stop);}
+    ~Renderer(){if(worker.joinable()){SetEvent(stop);worker.join();}CloseHandle(stop);CloseHandle(changed);}
     static LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_NCHITTEST)return HTTRANSPARENT;
         if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
@@ -86,6 +87,9 @@ struct Renderer {
         for(auto& q:queries){D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT,0};check(device->CreateQuery(&qd,&q.disjoint));qd.Query=D3D11_QUERY_TIMESTAMP;check(device->CreateQuery(&qd,&q.start));check(device->CreateQuery(&qd,&q.end));q.pending=false;}
     }
     void release(){
+        if(target)target->SetRoot(nullptr);
+        if(visual)visual->SetContent(nullptr);
+        if(composition)composition->Commit();
         if(context){context->ClearState();context->Flush();}
         for(auto& q:queries){q.disjoint.Reset();q.start.Reset();q.end.Reset();q.pending=false;}
         constants.Reset();vs.Reset();ps.Reset();view.Reset();visual.Reset();target.Reset();composition.Reset();swap.Reset();context.Reset();device.Reset();
@@ -123,6 +127,10 @@ struct Renderer {
             auto start=Clock::now(),previous=start;bool first=true;float lastMode=-1;auto modeStart=start;
             auto clockPrevious=start;float flow=0,reveal=0,presence=0,level=.18f,thinking=.12f,phaseClock=0;
             while(WaitForSingleObject(stop,0)!=WAIT_OBJECT_0){
+                if(!visible.load()){ShowWindow(hwnd,SW_HIDE);HANDLE idle[]={stop,changed};WaitForMultipleObjects(2,idle,FALSE,INFINITE);continue;}
+                if(!IsWindowVisible(hwnd))ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+                if(resetAnimation.exchange(false)){start=previous=modeStart=clockPrevious=Clock::now();first=true;lastMode=-1;flow=reveal=presence=phaseClock=0;level=.18f;thinking=.12f;}
+
                 if(latency){HANDLE events[]={stop,latency};if(WaitForMultipleObjects(2,events,FALSE,1000)==WAIT_OBJECT_0)break;}
                 MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
                 auto now=Clock::now();std::array<float,96> p;{std::lock_guard lock(mutex);p=settings;}
@@ -156,8 +164,9 @@ struct Renderer {
                 context->End(q.end.Get());context->End(q.disjoint.Get());q.pending=true;queryIndex=(queryIndex+1)%queries.size();
                 std::wstring path;std::shared_ptr<std::promise<HRESULT>> saved;{std::lock_guard lock(mutex);path.swap(capture);saved.swap(captureDone);}
                 if(saved)saved->set_value(save(path));
-                auto hr=swap->Present(1,0);
-                if(hr==DXGI_ERROR_DEVICE_REMOVED||hr==DXGI_ERROR_DEVICE_RESET){release();initialize();{std::lock_guard lock(mutex);stats.deviceRestarts++;}continue;}
+                auto injected=injectedFailure.exchange(S_OK);
+                auto hr=FAILED(injected)?injected:swap->Present(1,0);
+                if(hr==DXGI_ERROR_DEVICE_REMOVED||hr==DXGI_ERROR_DEVICE_RESET){if(stats.deviceRestarts>=2)check(hr);if(WaitForSingleObject(stop,500)==WAIT_OBJECT_0)break;release();initialize();{std::lock_guard lock(mutex);stats.deviceRestarts++;}continue;}
                 check(hr);totalFrames++;DXGI_FRAME_STATISTICS fs{};auto statistic=swap->GetFrameStatistics(&fs);
                 auto end=Clock::now();{std::lock_guard lock(mutex);stats.frames++;stats.elapsed=std::chrono::duration<double>(end-start).count();
                     if(!first){if(intervals.size()==16384)intervals.erase(intervals.begin(),intervals.begin()+8192);intervals.push_back(std::chrono::duration<double,std::milli>(end-previous).count());}first=false;previous=end;
@@ -172,6 +181,9 @@ struct Renderer {
     }
 };
 extern "C" {
+__declspec(dllexport) void spectral_visible(void* pointer,int visible){if(!pointer)return;auto* r=static_cast<Renderer*>(pointer);if(visible){{std::lock_guard lock(r->mutex);r->activationAnchor=-1;}r->resetAnimation=true;}r->visible=visible!=0;SetEvent(r->changed);}
+
+__declspec(dllexport) void spectral_inject_failure(void* pointer,HRESULT code){if(pointer)static_cast<Renderer*>(pointer)->injectedFailure=code;}
 __declspec(dllexport) HRESULT spectral_create(int x,int y,int width,int height,const wchar_t* shader,void** output){
     if(!output||!shader||width<1||height<1)return E_INVALIDARG;*output=nullptr;
     try{auto r=std::make_unique<Renderer>(x,y,width,height,shader);std::promise<HRESULT> ready;auto future=ready.get_future();r->worker=std::thread(&Renderer::run,r.get(),std::move(ready));auto hr=future.get();if(FAILED(hr))return hr;*output=r.release();return S_OK;}catch(...){return E_FAIL;}

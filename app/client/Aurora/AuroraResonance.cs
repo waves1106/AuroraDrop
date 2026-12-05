@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -31,10 +31,11 @@ public sealed class AuroraResonance : IDisposable
     {
         _options=options;
         _player.MediaOpened+=(_,_)=>{if(!_playing)return;Status="Playing";_openedAt=SymphonyTimeline.Now;_player.Play();_sample.Start();StatusChanged?.Invoke();};
-        _player.MediaEnded+=(_,_)=>{if(!_started)StartVisual(_player.Position.TotalSeconds);Finish("Completed");};
-        _player.MediaFailed+=(_,e)=>{LastError=e.ErrorException.Message;StartVisual(0);Finish("Failed");};
+        _player.MediaEnded+=(_,_)=>{if(!_playing)return;if(!_started)StartVisual(_player.Position.TotalSeconds);Finish("Completed");};
+        _player.MediaFailed+=(_,e)=>{if(!_playing)return;System.Diagnostics.Trace.WriteLine(e.ErrorException);LastError=e.ErrorException.Message;StartVisual(0);Finish("Failed");};
         _sample.Tick+=(_,_)=>{
             if(!_playing)return;
+            ApplyOptions();if(!_playing)return;
             if(Status=="Opening"){if(SymphonyTimeline.Now-_openedAt>1.5){LastError="音频打开超时，本次视觉反馈已独立继续";StartVisual(0);Finish("Failed");}return;}
             var position=_player.Position.TotalSeconds;
             if(!_started&&(position>0||SymphonyTimeline.Now-_openedAt>.35))StartVisual(position);
@@ -44,21 +45,22 @@ public sealed class AuroraResonance : IDisposable
         };
         _=Prewarm();
     }
-    public async Task Prewarm(){_arrivalAnalysis=await AudioEnvelope.Analyze(_options.Symphony.ArrivalPath);_completionAnalysis=await AudioEnvelope.Analyze(_options.SoundPath);}
+    public async Task Prewarm(){_arrivalAnalysis=await AudioEnvelope.Analyze(AuroraOptions.ResolveSound(_options.Symphony.ArrivalPath,true));_completionAnalysis=await AudioEnvelope.Analyze(AuroraOptions.ResolveSound(_options.SoundPath));}
+    public void ApplyOptions(){if(!_playing)return;_player.Volume=Math.Clamp(_kind=="Entrance"?_options.Symphony.ArrivalVolume:_options.Volume,0,1);if(!_options.Sound||(_kind=="Entrance"&&!_options.Symphony.ArrivalSound)){_player.Volume=0;StartVisual(_player.Position.TotalSeconds);Finish("Muted");}}
     bool Once(string key){if(!_events.Add(key))return false;_eventOrder.Enqueue(key);if(_eventOrder.Count>512)_events.Remove(_eventOrder.Dequeue());return true;}
     public void Arrival(string key,bool sending,Action<SymphonyTimeline>? visual=null)
     {
         if(!Once("arrival:"+key))return;
         if(sending?!_options.Symphony.SendArrival:!_options.Symphony.ReceiveArrival){Deliver(visual,SymphonyTimeline.Create(_options,true,_arrivalAnalysis));return;}
-        Begin("Entrance",_options.Symphony.ArrivalPath,_options.Symphony.ArrivalVolume,_options.Symphony.ArrivalSound,false,visual);
+        Begin("Entrance",_options.Symphony.ArrivalPath,_options.Symphony.ArrivalVolume,_options.Symphony.ArrivalSound&&_options.Sound,false,visual);
     }
     public void Completion(string key,Action<SymphonyTimeline>? visual=null,double eventTime=0)
     {
         if(!Once("completion:"+key))return;
         Begin("Completion",_options.SoundPath,_options.Volume,_options.Sound,false,visual,eventTime);
     }
-    public void Play(bool preview=false)=>Begin("Completion",_options.SoundPath,_options.Volume,preview||_options.Sound,preview,null);
-    public void AuditionArrival()=>Begin("Entrance",_options.Symphony.ArrivalPath,_options.Symphony.ArrivalVolume,true,true,null);
+    public void Play(bool preview=false)=>Begin("Completion",_options.SoundPath,_options.Volume,_options.Sound,preview,null);
+    public void AuditionArrival()=>Begin("Entrance",_options.Symphony.ArrivalPath,_options.Symphony.ArrivalVolume,_options.Sound&&_options.Symphony.ArrivalSound,true,null);
     void Begin(string kind,string path,double volume,bool enabled,bool preview,Action<SymphonyTimeline>? visual,double eventTime=0)
     {
         if(!_player.Dispatcher.CheckAccess()){_player.Dispatcher.BeginInvoke(()=>Begin(kind,path,volume,enabled,preview,visual,eventTime));return;}
@@ -77,6 +79,7 @@ public sealed class AuroraResonance : IDisposable
             active.Stop();
         }
         _requestedAt=requestedAt;_kind=kind;_preview=preview;_visual=visual;_timeline=null;_started=false;LastError="";
+        path=AuroraOptions.ResolveSound(path,kind=="Entrance");
         if(!File.Exists(path)){LastError="音效资源缺失，请重新导入个人音频";Status="Failed";StartVisual(0);StatusChanged?.Invoke();return;}
         try{_active=this;_playing=true;Status="Opening";_openedAt=SymphonyTimeline.Now;_player.Volume=Math.Clamp(volume,0,1);_player.Open(new Uri(Path.GetFullPath(path)));_sample.Start();StatusChanged?.Invoke();}
         catch(Exception e){LastError=e.Message;StartVisual(0);Finish("Failed");}
@@ -91,7 +94,7 @@ public sealed class AuroraResonance : IDisposable
         var action=_visual;_visual=null;Deliver(action,_timeline);
         foreach(var joined in _joined.ToArray())Deliver(joined,_timeline);_joined.Clear();
     }
-    void Deliver(Action<SymphonyTimeline>? action,SymphonyTimeline timeline){try{action?.Invoke(timeline);}catch(Exception e){LastError="视觉反馈异常："+e.Message;System.Diagnostics.Trace.WriteLine(LastError);}}
+    void Deliver(Action<SymphonyTimeline>? action,SymphonyTimeline timeline){try{action?.Invoke(timeline);}catch(Exception e){LastError="视觉反馈异常："+e.Message;System.Diagnostics.Trace.WriteLine(e);}}
     void Finish(string status){_sample.Stop();_playing=false;_player.Close();Status=status;if(_active==this)_active=null;StatusChanged?.Invoke();}
     public void Stop(){_visual=null;_timeline=null;_joined.Clear();Finish("Stopped");}
     public void Dispose()=>Stop();

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -13,6 +13,7 @@ public sealed class AuroraSettingsPane : StackPanel
     AuroraOptions _draft;
     AuroraResonance? _audition;
     public AuroraOptions Draft=>_draft;
+    public void StopAudition(){_audition?.Dispose();_audition=null;}
     public AuroraSettingsPane(AuroraController controller){_controller=controller;_draft=VisualParameters.Clone(controller.Options);_draft.Symphony.Validate();Build();Unloaded+=(_,_)=>{_audition?.Dispose();_audition=null;};}
     void Card(string title,Action<StackPanel> fill,bool folded=false){var body=new StackPanel();
         if(!folded){var heading=new TextBlock{Text=title,Margin=new Thickness(0,0,0,10)};heading.SetResourceReference(StyleProperty,"T13S");body.Children.Add(heading);}
@@ -47,6 +48,8 @@ public sealed class AuroraSettingsPane : StackPanel
             Button(p,"恢复默认快捷键",()=>{var d=new AuroraOptions();foreach(var name in new[]{"SendKey","AcceptKey","RejectKey","HideKey","RestoreKey"}){var prop=typeof(AuroraOptions).GetProperty(name)!;prop.SetValue(o,prop.GetValue(d));}Build();});
         },true);
         Card("窗口、显示与性能",p=>{Check(p,"传输中双击周边隐藏动画",o.DoubleClickHide,v=>o.DoubleClickHide=v);Check(p,"完成后单击周边关闭",o.ClickDismiss,v=>o.ClickDismiss=v);Check(p,"后台完成时重新显示视觉反馈",o.NotifyHiddenCompletion,v=>o.NotifyHiddenCompletion=v);Choice(p,"目标显示器",["当前活动显示器","主显示器","全部显示器"],["Active","Primary","All"],o.Monitor,v=>o.Monitor=v);Choice(p,"全屏应用策略",["允许显示","保持后台，可用快捷键恢复"],["Allow","Hide"],o.FullScreenPolicy,v=>o.FullScreenPolicy=v);Check(p,"减少动态效果",o.ReducedMotion,v=>o.ReducedMotion=v);Check(p,"节能模式（30 FPS）",o.EnergySaver,v=>o.EnergySaver=v);},true);
+        Card("AirDrop 接收诊断",p=>{if(Application.Current is App app){Label(p,app.DiscoveryStatus);Button(p,"检查接收发现状态",()=>{app.RefreshDiscovery();Build();});Button(p,"重新初始化发现",()=>{app.RefreshDiscovery(true);Build();});Button(p,"刷新诊断显示",Build);}});
+        Card("视觉引擎状态",p=>{Label(p,_controller.RuntimeStatus);Button(p,"重置视觉引擎",()=>{_controller.ResetVisualEngine();Build();});});
         Card("视觉配置管理",p=>{
             Button(p,"保存为自定义预设",()=>{Directory.CreateDirectory(VisualParameters.PresetDirectory);var d=new SaveFileDialog{Filter="视觉预设|*.json",InitialDirectory=VisualParameters.PresetDirectory,FileName="Aurora-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".json",OverwritePrompt=true};if(d.ShowDialog(Window.GetWindow(this))==true){o.IntelligenceGlow.Preset=Path.GetFileNameWithoutExtension(d.FileName);VisualParameters.Export(d.FileName,o);Build();}});
             Button(p,"加载自定义预设",()=>ImportProfile(VisualParameters.PresetDirectory));Button(p,"导入视觉配置",()=>ImportProfile(null));
@@ -59,12 +62,12 @@ public sealed class AuroraSettingsPane : StackPanel
     void AudioCard(bool arrival){var o=_draft;var s=o.Symphony;Card(arrival?"Aurora Arrival（极光降临）":"Aurora Resonance（极光共鸣）",p=>{
         Check(p,"启用音效",arrival?s.ArrivalSound:o.Sound,v=>{if(arrival)s.ArrivalSound=v;else o.Sound=v;});
         if(arrival){Check(p,"接收请求入场音效",s.ReceiveArrival,v=>s.ReceiveArrival=v);Check(p,"发送光球入场音效",s.SendArrival,v=>s.SendArrival=v);}
-        var path=arrival?s.ArrivalPath:o.SoundPath;Label(p,File.Exists(path)?path:"资源缺失：请重新导入个人音频；不会影响传输");
+        var path=arrival?s.ArrivalPath:o.SoundPath;Label(p,File.Exists(path)?path:"自定义资源缺失，将使用内置音效");
         Slider(p,"独立音量",arrival?s.ArrivalVolume:o.Volume,0,1,v=>{if(arrival)s.ArrivalVolume=v;else o.Volume=v;});
         var status=new TextBlock{TextWrapping=TextWrapping.Wrap};status.SetResourceReference(StyleProperty,"Sub12");p.Children.Add(status);
         Button(p,"试听",()=>{_audition?.Dispose();var audition=new AuroraResonance(o);_audition=audition;audition.StatusChanged+=()=>status.Text=audition.LastError.Length>0?audition.LastError:audition.Status;if(arrival)audition.AuditionArrival();else audition.Play(true);});Button(p,"停止试听",()=>_audition?.Stop());
         Button(p,"导入个人音频",async()=>{var d=new OpenFileDialog{Filter="音频|*.mp3;*.wav;*.m4a;*.wma",CheckFileExists=true};if(d.ShowDialog(Window.GetWindow(this))==true){try{status.Text="正在保存并分析个人音频…";var imported=await PersonalAudio.ImportAsync(d.FileName);var analyzed=await AudioEnvelope.Analyze(imported);if(arrival)s.ArrivalPath=imported;else{o.SoundPath=imported;s.SyncMode="Auto";}if(analyzed is null){status.Text="已保留资源，但无法分析，请检查音频或使用自定义时间轴。";}else Build();}catch(Exception e){status.Text=e.Message;}}});
-        Button(p,"恢复个人基线",()=>{if(arrival){s.ArrivalPath=new SymphonyOptions().ArrivalPath;s.ArrivalVolume=.65;}else{o.SoundPath=AuroraOptions.PersonalDefaultSound;o.Volume=.65;}Build();});
+        Button(p,"恢复内置默认音效",()=>{if(arrival){s.ArrivalPath=new SymphonyOptions().ArrivalPath;s.ArrivalVolume=.65;}else{o.SoundPath=AuroraOptions.PersonalDefaultSound;o.Volume=.65;}Build();});
         Label(p,"资源以不覆盖方式保存在个人 Sounds 目录，升级后保留；未经许可的音频不随安装包分发。真实成功反馈优先于试听，不排队叠加。");
         Label(p,arrival?"入场音效最长播放 5 秒；原文件不会改动。":"完成音效最长播放 20 秒；原文件不会改动。");
     });}

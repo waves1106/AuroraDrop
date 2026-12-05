@@ -28,7 +28,7 @@ public sealed class AuroraSettingsWindow : Window
         Label("音效不随安装包分发。选择有权使用的本地文件。");
         Button("选择本地音效",()=>{var d=new OpenFileDialog{Filter="音频|*.mp3;*.wav;*.wma;*.m4a|全部文件|*.*"};if(d.ShowDialog(this)==true)o.SoundPath=d.FileName;});
         Button("试听",()=>{controller.Resonance.Play(true);if(controller.Resonance.LastError.Length>0)MessageBox.Show(this,controller.Resonance.LastError);});
-        Button("恢复音效默认值（不含素材）",()=>{o.Sound=true;o.Volume=.65;o.SoundPath="";});
+        Button("恢复内置默认音效",()=>{o.Sound=true;o.Volume=.65;o.SoundPath=AuroraOptions.DefaultSound;});
         Button("接收方向预览（独立模拟进程）",()=>{
             var start=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false};
             foreach(var arg in new[]{"--aurora-preview","--auto-preview","--direction",o.Direction})start.ArgumentList.Add(arg);

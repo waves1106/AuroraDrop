@@ -17,7 +17,7 @@ public sealed class SymphonyOptions
     public bool ReceiveArrival { get; set; }=true;
     public bool SendArrival { get; set; }=true;
     public double ArrivalVolume { get; set; }=.65;
-    public string ArrivalPath { get; set; }=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AuroraDrop","Sounds","AuroraArrival.mp3");
+    public string ArrivalPath { get; set; }=AuroraOptions.DefaultArrival;
     public bool SendEntranceBurst { get; set; }=true;
     public double EntranceSpeed { get; set; }=1;
     public double EntranceStrength { get; set; }=.8;

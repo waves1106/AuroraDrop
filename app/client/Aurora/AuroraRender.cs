@@ -65,14 +65,21 @@ public sealed class AuroraRender : IDisposable
     }
     public void Show(System.Drawing.Rectangle bounds,string? validationShader=null)
     {
+        if(_renderer!=IntPtr.Zero){if(Bounds!=bounds)throw new InvalidOperationException("Cached surface bounds differ");_hollow=0;_completed=false;_symphony=null;Update();spectral_visible(_renderer,1);_settingsTimer.Start();return;}
         Bounds=bounds;
         if(spectral_abi()!=96)throw new InvalidOperationException("Aurora renderer ABI mismatch; use the complete matching application bundle.");
         var shader=validationShader??Path.Combine(AppContext.BaseDirectory,"Spectral.hlsl");
         Marshal.ThrowExceptionForHR(spectral_create(bounds.X,bounds.Y,bounds.Width,bounds.Height,shader,out _renderer));
         Update();_settingsTimer.Start();
     }
-    void Update()
+    public event Action<Exception>? Failed;
+    internal long LastSettingsUpdateAt { get; private set; }=Environment.TickCount64;
+    [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern void spectral_inject_failure(IntPtr renderer,int code);
+    internal void InjectFailure(int code){if(_renderer!=IntPtr.Zero)spectral_inject_failure(_renderer,code);}
+    void Update(){try{UpdateCore();}catch(Exception e){_settingsTimer.Stop();System.Windows.Application.Current.Dispatcher.BeginInvoke(()=>Failed?.Invoke(e));}}
+    void UpdateCore()
     {
+        LastSettingsUpdateAt=Environment.TickCount64;
         if(_renderer==IntPtr.Zero)return;
         var s=_options.Spectral;
         _hollow+=(Hollow?1-_hollow:-_hollow)*.15;
@@ -130,6 +137,8 @@ public sealed class AuroraRender : IDisposable
     public void ActivateAt(double anchor){if(_renderer==IntPtr.Zero)return;AwaitingActivation=false;spectral_activation_anchor(_renderer,anchor);Fade=1;Update();}
     [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern void spectral_validation_clock(IntPtr renderer,double seconds);
     internal void FreezeForValidation(double seconds)=>spectral_validation_clock(_renderer,seconds);
+    [DllImport(Library,CallingConvention=CallingConvention.Cdecl)] static extern void spectral_visible(IntPtr renderer,int visible);
+    public void Pause(){_settingsTimer.Stop();if(_renderer!=IntPtr.Zero)spectral_visible(_renderer,0);}
     public void Stop()
     {
         _settingsTimer.Stop();

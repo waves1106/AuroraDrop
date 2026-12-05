@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2 — Aurora Harmony
+
+Stable public release. Developer Manual Acceptance reports 37/37 PASS; this is a human declaration, not generated automation output. Raw manual long-run timestamps and VM logs have not been independently corroborated.
+
+- Restore single-EXE offline TAP 9.27.0 and Utilities installation, retaining shared-service migration, ownership, consent and no-downgrade protection.
+- Preserve GPU spectral rendering, the interactive sending orb, native multi-file selection, NVIDIA bounded resource reuse and sound/visual synchronization.
+- Use the existing original CC0 arrival sound in the public release, as explicitly authorized by the maintainer; preserve haruudu completion, custom audio import, mute and fallback support. The complete local edition is retained.
+- Include selected NekoDrop stability fixes through v2.6.6, including mDNS recovery, while retaining the v2.6.0 base and AuroraDrop branding.
+- Change accepted candidate functionality only through approved version metadata, About text and release packaging/documentation.
+
 ## 1.0.1 — Aurora Symphony
 
 First official public binary release; final manual real-device acceptance passed.

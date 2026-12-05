@@ -1,5 +1,8 @@
 // Inno Setup 7.1.1. SetupArchitecture=x64 makes {sys} the native system dir.
-var LastPreflightFailure: String;
+var
+  LastPreflightFailure: String;
+  MigrationConsent, TapRepairConsent: Boolean;
+  BootstrapExitCode: Integer;
 
 function NativePowerShell(): String;
 begin
@@ -9,7 +12,8 @@ end;
 function ServiceSwitchArgument(): String;
 begin
   Result := ' -InnoBootstrap';
-  if CommandLineHas('/ALLOWNEKODROPSWITCH') then Result := Result + ' -AllowServiceSwitch';
+  if CommandLineHas('/ALLOWNEKODROPSWITCH') or MigrationConsent then Result := Result + ' -AllowServiceSwitch';
+  if CommandLineHas('/ALLOWTAPREPAIR') or TapRepairConsent then Result := Result + ' -AllowTapRepair';
 end;
 
 function RunNativePreflight(const Role, Target: String; Probe: Boolean): Boolean;
@@ -31,6 +35,8 @@ begin
   else
   begin
     ExtractTemporaryFiles('{tmp}\nekodrop-stage\native-tools.ps1');
+    ExtractTemporaryFiles('{tmp}\nekodrop-stage\offline-tap.ps1');
+    ExtractTemporaryFiles('{tmp}\nekodrop-stage\migration-journal.ps1');
     ExtractTemporaryFiles('{tmp}\nekodrop-stage\preflight.ps1');
     ChildScript := ExpandConstant('{tmp}\nekodrop-stage\preflight.ps1');
   end;
@@ -41,7 +47,8 @@ begin
     Args := Args + ' -SetupTemp "' + ExpandConstant('{tmp}') +
       '" -ExpectedTempRoot "' + Root + '" -SetupPath "' + ExpandConstant('{srcexe}') +
       '" -SetupProcess64 ' + IntToStr(Ord(IsCurrentProcess64Bit));
-    if CommandLineHas('/ALLOWNEKODROPSWITCH') then Args := Args + ' -AllowServiceSwitch';
+    if CommandLineHas('/ALLOWNEKODROPSWITCH') or MigrationConsent then Args := Args + ' -AllowServiceSwitch';
+    if CommandLineHas('/ALLOWTAPREPAIR') or TapRepairConsent then Args := Args + ' -AllowTapRepair';
     if Probe then
     begin
       Report := ExpandConstant('{param:AURORAPROBEREPORT|}');
@@ -68,14 +75,16 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
-var Root, Actual: String;
+var Root, Actual, Args, ArgumentFile: String;
+    Forwarded: TArrayOfString;
+    I: Integer;
 begin
   Result := False;
-  // Mandatory explicit root: launching the EXE without the elevated launcher
-  // cannot silently put its payload under a different user's default Temp.
+  // Upstream Inno Setup owns elevation, extraction and the interactive wizard.
+  // The old external launcher remains optional; no self-relaunch is required.
   Root := AddBackslash(ExpandConstant('{param:AURORATEMPROOT|}'));
   Actual := ExpandConstant('{tmp}');
-  if (Root = '\') or (CompareText(Copy(Actual, 1, Length(Root)), Root) <> 0) then
+  if (Root <> '\') and (CompareText(Copy(Actual, 1, Length(Root)), Root) <> 0) then
   begin
     Log('Temporary root mismatch: requested=' + Root + '; actual=' + Actual);
     SuppressibleMsgBox('Temporary directory validation failed. Use Start-AuroraDrop-Setup.ps1; it elevates before setting the temporary root. No installation performed.', mbError, MB_OK, IDOK);
@@ -99,8 +108,22 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var Attempt: Integer;
+    Consented: Boolean;
 begin
   Result := '';
+  for Attempt := 0 to 1 do
+  begin
+    if RunNativePreflight('Install', ExpandConstant('{app}'), False) then Break;
+    Consented := False;
+    if (Pos('Shared NekoDropService belongs to', LastPreflightFailure) > 0) and not WizardSilent then
+      if SuppressibleMsgBox('已有 NekoDrop 共享服务。是否授权迁移？原目录保留，并建立恢复记录。' + #13#10 +
+        'Migrate the existing NekoDrop shared service with a recovery journal?', mbConfirmation, MB_YESNO, IDNO) = IDYES then begin MigrationConsent := True; Consented := True; end;
+    if (Pos('TAP_REPAIR_CONSENT_REQUIRED', LastPreflightFailure) > 0) and not WizardSilent then
+      if SuppressibleMsgBox('共享 TAP 驱动需要升级，可能影响其他 VPN。请先关闭 VPN。是否授权内置依赖离线修复？' + #13#10 +
+        'Shared TAP upgrade required. Close other VPNs. Allow offline repair?', mbConfirmation, MB_YESNO, IDNO) = IDYES then begin TapRepairConsent := True; Consented := True; end;
+    if not Consented then Break;
+  end;
   if not RunNativePreflight('Install', ExpandConstant('{app}'), False) then
     Result := 'Preflight failed before system changes: ' + LastPreflightFailure
   else

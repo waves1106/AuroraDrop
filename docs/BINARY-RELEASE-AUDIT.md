@@ -1,3 +1,9 @@
+# Offline TAP development addendum
+
+The [developer's current alignment policy](upstream-alignment/RELEASE-POLICY.zh-CN.md) supersedes earlier extra engineering gates. #178 and exact-toolchain/byte-reproducibility are not mandatory release conditions. Actual license/source obligations and real installation/hardware acceptance remain in force.
+
+The new local installer revision restores the offline dependency chain. This is not a change to historical v1.0.1 assets or release claims. See [the separate audit](offline-tap/AUDIT.md) for the traced removal commit, official signed driver, source-built Utilities/NSIS wrapper and unresolved publication gates. CoreJ2K and Windows SDK signing tools remain excluded. No formal release is authorized by a successful local build.
+
 # Binary release audit — v1.0.1
 
 Status: published as the first official public binary release, marked Latest. The maintainer confirmed final manual real-device acceptance. Previously audited artifacts were not rebuilt for publication.

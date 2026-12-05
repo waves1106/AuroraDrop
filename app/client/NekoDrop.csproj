@@ -10,9 +10,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>nekodrop</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
+    <AssemblyVersion>1.0.2.0</AssemblyVersion>
+    <FileVersion>1.0.2.0</FileVersion>
+    <InformationalVersion>1.0.2</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>AuroraDrop</Product>
-    <Description>AuroraDrop — Based on nekodrop</Description>
+    <Description>AuroraDrop — Aurora Harmony — Based on NekoDrop</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../assets/auroradrop.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -21,10 +25,16 @@
     <SatelliteResourceLanguages>zh-Hans;zh-Hant;en;fr;es;ko;ja</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="../assets/sounds/requested/Completion.mp3" Link="Sounds/Completion.mp3" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../assets/sounds/requested/NOTICE.md" Link="Sounds/REQUESTED-AUDIO-NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(AuroraNativeOutput)/Spectral.*.cso" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(AuroraNativeOutput)/AuroraSpectral.dll" Link="AuroraSpectral.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../spectral/Spectral.hlsl" Link="Spectral.hlsl" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../spectral/Phase02Legacy.hlsli" Link="Phase02Legacy.hlsli" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../assets/sounds/LICENSE.txt" Link="Sounds/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../assets/sounds/*.wav" Link="Sounds/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../assets/sounds/LICENSE.txt" Link="Sounds/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../assets/sounds/*.wav" Link="Sounds/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
     <Content Include="$(AuroraNativeOutput)/AuroraJpeg2000.dll" Link="AuroraJpeg2000.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

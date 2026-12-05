@@ -21,9 +21,10 @@ public partial class SettingsWindow : Window
         if (A.AuroraUi is { } ui) new Aurora.AuroraSettingsWindow(ui, A.Settings.HotkeyKeys).Show();
     }
     static App A => App.Instance;
-    string _folder;
-    readonly List<string> _trusted;
+    string _folder="";
+    List<string> _trusted=[];
     bool _modeEdited;
+    bool _closeForLanguageChange;
     string _releasesUrl = Updater.ReleasesPage;
 
     public SettingsWindow(string tab = "general")
@@ -31,6 +32,13 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         HotkeyRecorder.Captured+=combo=>{_hotkeyKeys=combo;if(combo.Length==0)HotkeyBox.IsChecked=false;};
         Native.Chrome(this);
+        Closing+=(_,e)=>{_auroraPane?.StopAudition();if(!A.IsQuitting&&!_closeForLanguageChange){e.Cancel=true;A.Service.Reply-=OnCardsReply;Hide();}};
+        Closed+=(_,_)=>A.Service.Reply-=OnCardsReply;
+        Reload(tab);
+    }
+    internal void Reload(string tab){
+        A.Service.Reply-=OnCardsReply;
+        PageUI.Children.Clear();
         if(A.AuroraUi is {} ui){_auroraPane=new(ui);PageUI.Children.Add(_auroraPane);}
         var s = A.Settings;
         NameBox.Text = s.DeviceName;
@@ -79,6 +87,7 @@ public partial class SettingsWindow : Window
         ModeOff.IsChecked = mode == "off";
         foreach (var option in new[] { ModeConcurrent, ModeOnDemand, ModeOff })
         {
+            option.Checked -= ModeEdited;option.Click -= ModeEdited;
             option.Checked += ModeEdited;
             option.Click += ModeEdited;
         }
@@ -87,6 +96,9 @@ public partial class SettingsWindow : Window
         HighThroughputBox.IsChecked = (bool?)A.Service.Last?["highThroughput"] ?? false;
         DataPlaneAccelBox.IsChecked = (bool?)A.Service.Last?["dataPlaneAccel"] ?? false;
         StationWifi6Box.IsChecked = (bool?)A.Service.Last?["stationWifi6"] ?? false;
+        var pinnedChannel = (int?)A.Service.Last?["pinChannel"] ?? 0;
+        foreach (ComboBoxItem item in PinChannelBox.Items)
+            if (item.Tag is string tag && tag == pinnedChannel.ToString()) { PinChannelBox.SelectedItem = item; break; }
         var supported = A.Service.Last?["supportedOptions"] as JsonArray;
         var anyUnsupported = false;
         foreach (var (box, name) in new[] { (FastUnlockBox, "fastUnlock"), (CoexPlanBox, "coexPlan"), (HighThroughputBox, "highThroughput"),
@@ -108,12 +120,13 @@ public partial class SettingsWindow : Window
         DeleteInstallerBox.IsChecked = s.DeleteInstallerAfterInstall;
         (s.UpdateLaunch == "background" ? UpdateTray : UpdateWindow).IsChecked = true;
         var displayVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(App).Assembly.Location).ProductVersion?.Split('+')[0] ?? "1.0.0";
-        VersionText.Text = "AuroraDrop v" + displayVersion + " — Based on nekodrop v2.6.0";
+        VersionText.Text = "AuroraDrop v" + displayVersion + " — Aurora Harmony · NekoDrop v2.6.0 + selected fixes through v2.6.6";
         Title = L.T("set.title") + " · AuroraDrop " + displayVersion;
         ShowCard(A.Service.Last);
         A.Service.Reply += OnCardsReply;
-        Closed += (_, _) => A.Service.Reply -= OnCardsReply;
+
         A.Service.RequestCards();
+        _modeEdited=false;
         (tab switch { "network" => TabNetwork, "appleid" => TabAppleId, "mta" => TabMta, "hardware" => TabHardware, "ui" => TabUI, "updates" => TabUpdates, _ => TabGeneral }).IsChecked = true;
     }
 
@@ -431,7 +444,9 @@ public partial class SettingsWindow : Window
         var fastUnlock = FastUnlockBox.IsChecked == true;
         if (fastUnlock != ((bool?)A.Service.Last?["fastUnlock"] ?? false)) A.Service.SetFastUnlock(fastUnlock);
         var coexPlan = CoexPlanBox.IsChecked == true;
-        if (coexPlan != ((bool?)A.Service.Last?["coexPlan"] ?? false)) A.Service.SetCoexPlan(coexPlan);
+        if (coexPlan != ((bool?)A.Service.Last?["coexPlan"] ?? false)) A.Service.SetCoexPlan(coexPlan);        var pinChannel = PinChannelBox.SelectedItem is ComboBoxItem { Tag: string pinTag } && int.TryParse(pinTag, out var pinValue)
+            ? pinValue : 0;
+        if (pinChannel != ((int?)A.Service.Last?["pinChannel"] ?? 0)) A.Service.SetPinChannel(pinChannel);
         var highThroughput = HighThroughputBox.IsChecked == true;
         if (highThroughput != ((bool?)A.Service.Last?["highThroughput"] ?? false)) A.Service.SetHighThroughput(highThroughput);
         var dataPlaneAccel = DataPlaneAccelBox.IsChecked == true;
@@ -449,7 +464,7 @@ public partial class SettingsWindow : Window
         if (receiveChanged || mediaChanged) A.RestartEngine();
         A.Window?.ShowMark();
         if (accentChanged) A.ApplyTheme();
-        if (languageChanged) { A.ApplyLanguage(); Close(); return; }
+        if (languageChanged) { _closeForLanguageChange=true;A.ApplyLanguage();Close();return; }
         SavedText.Text = hotkeyTaken ? L.F("set.hotkeyTaken", Hotkey.Show(_hotkeyKeys)) : "✓ " + L.T("set.saved");
         await Task.Delay(2000);
         SavedText.Text = "";

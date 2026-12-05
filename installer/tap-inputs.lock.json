@@ -1,0 +1,51 @@
+{
+  "scope": "local offline candidate; public clearance Pending",
+  "schema": 1,
+  "tapCommit": "0cad8664c2a51832df61f2e1853b6da317d1c129",
+  "inputs": [
+    {
+      "component": "tap-driver-release",
+      "archive": "tap-9.27-dist.win10.zip",
+      "url": "https://github.com/OpenVPN/tap-windows6/releases/download/9.27.0/dist.win10.zip",
+      "sha256": "36e2609b7ceefedcb978ce5c48caf9e0e5af83423717c4e2e3c1d7ebca8f62a5",
+      "bytes": 189720
+    },
+    {
+      "component": "tap-source",
+      "archive": "tap-9.27-source.zip",
+      "url": "https://codeload.github.com/OpenVPN/tap-windows6/zip/refs/tags/9.27.0",
+      "sha256": "9348c6142e9a676e8dc0408062957fe4d80baf224d080b8e2b9e519b7ad7f3e8",
+      "bytes": 162038
+    },
+    {
+      "component": "devcon-source",
+      "archive": "openvpn-devcon-source.zip",
+      "url": "https://codeload.github.com/OpenVPN/Windows-driver-samples/zip/f4caadeffb5b14b50ae37de5c9c06d72ead6a149",
+      "sha256": "97b744636ebad850670283c0975ba0d9ed6f004182ab7ae7b547fa449b722be1",
+      "bytes": 148680536
+    },
+    {
+      "component": "tapctl-source",
+      "archive": "openvpn-2.6.10-source.zip",
+      "url": "https://codeload.github.com/OpenVPN/openvpn/zip/refs/tags/v2.6.10",
+      "sha256": "1241280189e5ae517aab647a313c4e5e87538914e03061f1695faff7b1de195a",
+      "bytes": 1552925
+    },
+    {
+      "component": "nsis-binary",
+      "archive": "nsis-3.13-resume3.zip",
+      "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip",
+      "sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
+      "bytes": 2363925
+    },
+    {
+      "component": "nsis-source",
+      "archive": "nsis-3.13-source-complete.tar.bz2",
+      "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-src.tar.bz2",
+      "sha256": "a8ffe024602d46b6d766f9e1ce30c324ad2a24daeacd3efc2642d436a0c157ac",
+      "bytes": 1819771
+    }
+  ],
+  "tapctlCommit": "ba0f62fb950c56a0f992b1f8269bdeac209d4e55",
+  "devconCommit": "f4caadeffb5b14b50ae37de5c9c06d72ead6a149"
+}

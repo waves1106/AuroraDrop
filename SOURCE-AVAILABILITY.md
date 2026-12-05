@@ -1,21 +1,11 @@
-# Source availability — v1.0.1
+# Source availability — AuroraDrop v1.0.2
 
-The original GPL v2 license, upstream ancestry and author acknowledgements remain unchanged. The first official binary release is v1.0.1 — Aurora Symphony. Its tag identifies accepted source commit e14f2988edb55e72c2814182bed72650a6ca4c91, matching the unchanged accepted source bundle and BUILD-PROVENANCE.json. The earlier source-only tag was retired after successful publication and anonymous verification; complete commit history is retained.
+AuroraDrop is based on NekoDrop v2.6.0 with selected fixes through v2.6.6. Original copyright, GPL text, attribution and modification history are retained. The exact release-preparation commit is recorded in BUILD-PROVENANCE.json and the corresponding source manifest.
 
-## Resolved distribution blockers
+The matching source package supplies the current application/service/installer/build source, exact distributed Python workers, and the unchanged complete dependency-source base: patched winawdl/devourer/OWL/radiotap, libusb and recipe, OpenJPEG 2.5.4, fixed Rust sources/notices and original third-party terms. TAP inputs include OpenVPN TAP 9.27.0 source and unmodified signed driver files, source-built DevCon and tapctl inputs, NSIS sources/configuration, ShellLink source/license and build recipes. Historical nested snapshots retain their original identities; the current source/manifest supersedes their old installer configuration.
 
-- **SDK signing tools:** none are redistributed. The source-built GPL signing helper uses inbox Windows APIs; SDK tools are build-machine dependencies only.
-- **TAP-Windows6:** no TAP installer, utility or kernel-driver binary is redistributed by AuroraDrop. Install official TAP-Windows with Utilities independently from the [OpenVPN release server](https://build.openvpn.net/downloads/releases/). The accepted environment uses 9.24.7.601. Preflight verifies the installed utility signature and tap0901 INF before system changes. Existing adapter selection, ownership and concurrent Wi-Fi mechanisms remain unchanged. Missing prerequisites stop installation; concurrent mode is not silently removed.
-- **CoreJ2K/JJ2000:** neither codec DLL is shipped or referenced by the client. OpenJPEG 2.5.4 (BSD-2-Clause) replaces only JPEG 2000 notification-icon decoding. Its [original source](https://github.com/uclouvain/openjpeg/tree/v2.5.4), original license and the GPL wrapper/build scripts are provided. Windows supplies ICC color management; no color-profile/font/audio asset is redistributed.
+TAP GPL/WDK system-library exception and original third-party notices remain authoritative. SDK/WDK tools themselves are not redistributed. Neither an OpenVPN issue reply nor byte-identical signed-driver reproduction is an additional permission requirement.
 
-## Corresponding source
+The maintainer-requested HomePod recording is preserved only in the complete local edition and is excluded from public Git history, source archives and binaries. This public build uses the original CC0 Arrival.wav as explicitly authorized. The haruudu completion sound remains integrated into application feedback under the recorded Pixabay Content License, not offered as a standalone sound download or relicensed as GPL/CC0. Custom audio import is retained.
 
-The companion AuroraDrop-v1.0.1-Source.zip contains the exact application commit, fixed patched winawdl/devourer/OWL/radiotap and worker snapshots, exact patches, libusb 1.0.30 source with its vcpkg recipe, OpenJPEG 2.5.4 source, and rebuilding instructions/manifests. These extend the verified Phase 07.1 materials; latest-branch links are not substituted for exact inputs. Full RTL program/library source and build scripts permit rebuilding/relinking the static libusb combination. GPL-3.0 AWDL/Huawei components remain separate processes under their own licenses. Firmware and Wintun retain their original separate binary terms.
-
-Build the communication stack with the included original scripts in a fresh checkout; see docs/BUILDING.md. Fixed worker sources and their distributed Python files are both included. Compiler/Windows system components are ordinary build/system dependencies, not purported AuroraDrop source.
-
-## Published release
-
-Final manual installation, signing-path, notification-preview, bidirectional-transfer, concurrent Wi-Fi and audiovisual acceptance has passed. [v1.0.1 — Aurora Symphony](https://github.com/waves1106/AuroraDrop/releases/tag/v1.0.1) is the first official public binary release and the Latest Release. Setup, runtime ZIP, launcher, corresponding source and SHA256SUMS.txt are published; every release asset was anonymously downloaded and checked against the accepted local SHA-256 values. The accepted artifacts were not rebuilt for publication.
-
-The tag/source archive preserve the exact accepted snapshot. Current documentation on main records the completed release status; historical preparation text in the snapshot does not supersede the published Release notes. The former bundled TAP/CoreJ2K authorization questions do not apply to this payload. No personal audio/private settings are included. The runtime ZIP is not portable.
+Developer Manual Acceptance is recorded separately from automated evidence and resource rights. See docs/release-v1.0.2/RELEASE-GATE.md. The previous v1.0.1 release and its corresponding source remain unchanged.

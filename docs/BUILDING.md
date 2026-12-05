@@ -1,5 +1,7 @@
 # Building from source
 
+Current v1.0.2 development follows [upstream alignment](upstream-alignment/REPORT.zh-CN.md). TAP 9.27.0 is bundled from the existing OpenVPN NSIS source and unmodified signed driver; the older external-TAP instructions below record v1.0.1 only. Prepare the bundle using scripts/build-tap-utilities.ps1 and scripts/build-tap-bundle.ps1, then supply -TapBundle to the existing full-build or packaging script. Dependency acquisition is a build-time activity; the resulting installer does not download dependencies. The source delivery includes the pinned inputs and generated NSIS script, plus exact worker sources. Compiler versions describe the build environment, not an extra license permission requirement. Follow the delivered README-SOURCE for the candidate's actual source commit and recipe.
+
 ## Tools
 
 Use Windows x64, PowerShell, Git, Python 3, .NET 8 SDK, Visual Studio C++ Build Tools and a Windows SDK including FXC. Full driver builds additionally require WDK/UMDF tools, Rust and upstream dependency toolchains. Inno Setup 7.1.1 x64 is required for the current native-x64 installer syntax.

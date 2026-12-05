@@ -44,3 +44,9 @@ jobs:
       - name: Public source policy
         shell: pwsh
         run: python scripts/check-public-source.py
+      - name: Engine comparison helper and isolated migration journal
+        shell: pwsh
+        run: |
+          python -I scripts/test-engine-ci.py -v
+          if ($LASTEXITCODE) { throw 'Engine comparison helper failed' }
+          ./scripts/test-migration-journal.ps1 -OutDir "$PWD/build/migration-journal-tests" -ServiceFixture "$PWD/build/service/NekoDropService.exe"

@@ -1,4 +1,4 @@
-# Locates MSVC, clang-cl, CMake/Ninja, the Windows SDK and the WDK; sets
+﻿# Locates MSVC, clang-cl, CMake/Ninja, the Windows SDK and the WDK; sets
 # INCLUDE and LIB; returns tool paths. Adapted from winawdl's
 # scripts\toolchain.ps1, with the Build Tools found through vswhere and the WDK
 # taken from its NuGet package when it is not installed (no admin rights).
@@ -15,7 +15,13 @@ function Initialize-Toolchain {
           Sort-Object Name | Select-Object -Last 1
   if (-not $msvc) { throw "MSVC toolset not found under $vsRoot" }
 
-  $kit = 'C:\Program Files (x86)\Windows Kits\10'
+  $kitCandidates = @(
+    (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10,
+    (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10,
+    "${env:ProgramFiles(x86)}\Windows Kits\10"
+  ) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique
+  $kit = $kitCandidates | Where-Object { Test-Path "$_\Include" } | Select-Object -First 1
+  if (-not $kit) { throw "Windows Kits 10 not found" }
   $kitVersion = Get-ChildItem "$kit\Include" -Directory |
                 Where-Object { Test-Path "$($_.FullName)\um\windows.h" } |
                 Sort-Object Name | Select-Object -Last 1 -ExpandProperty Name
@@ -46,6 +52,9 @@ function Initialize-Toolchain {
 
   $env:INCLUDE = $include -join ';'
   $env:LIB = $lib -join ';'
+  if ($env:CL -notmatch '(?i)(^|\s)/utf-8(\s|$)') {
+    $env:CL = if ($env:CL) { "$env:CL /utf-8" } else { '/utf-8' }
+  }
   $msvcBin = "$($msvc.FullName)\bin\Hostx64\x64"
   $llvm = "$vsRoot\VC\Tools\Llvm\x64\bin"
   $cmakeDir = "$vsRoot\Common7\IDE\CommonExtensions\Microsoft\CMake"

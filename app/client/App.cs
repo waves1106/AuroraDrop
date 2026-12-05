@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -17,6 +17,10 @@ public sealed class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Contains("--audio-lifecycle-test")) return Aurora.AudioLifecycleValidation.Run(args);
+        if (args.Contains("--resource-lifecycle-test")) return Aurora.ResourceLifecycleValidation.Run(args);
+        if (args.Contains("--harmony-stability-test")) return Aurora.HarmonyStabilityValidation.Run(args);
+        if (args.Contains("--harmony-interaction-test")) return Aurora.HarmonyValidation.Run(args);
         if (args.Contains("--symphony-selftest")) return Aurora.SymphonyValidation.Tests(args);
         if (args.Contains("--symphony-golden")) return Aurora.SymphonyValidation.Golden(args);
         if (args.Contains("--symphony-evidence")) return Aurora.SymphonyValidation.Evidence(args);
@@ -28,6 +32,7 @@ public sealed class App : Application
         if (args.Contains("--wifi-portal-selftest")) return WifiPortalSelfTest.Run();
         if (args.Contains("--quick-mode-selftest")) return QuickModeSelectionSelfTest.Run();
         if (args.Contains("--device-roster-selftest")) return DeviceRosterSelfTest.Run();
+        if (args.Contains("--shell-selftest")) return ShellSelfTest.Run();
         if (args.Contains("--adi-reset-selftest")) return AppleId.AdiSelfTest();
         if (args.Length > 0 && args[0] == "--tray-glyph-selftest") return TrayGlyph.SelfTest(args.Length > 1 ? args[1] : null);
         if (args.Contains("--mta-receive-selftest")) return MtaReceiveSelfTest.RunAsync().GetAwaiter().GetResult();
@@ -87,6 +92,8 @@ public sealed class App : Application
     QuickModeSelection? _quickModes;
     internal QuickModeSelection QuickModes => _quickModes ??= new(Service.SetModeAsync, Service.RequestStatus);
     public Aurora.AuroraController? AuroraUi { get; private set; }
+    public string DiscoveryStatus { get; private set; }="接收发现尚未检查；本机广播状态不能证明 iPhone 已发现电脑";
+    public void RefreshDiscovery(bool reset=false){if(Engine.Running){Engine.DiscoveryHealth(reset);DiscoveryStatus=reset?"已请求重新初始化发现 socket；文件传输继续":"正在检查接收广播…";}else DiscoveryStatus="AirDrop 协议引擎未运行，请检查服务、接收可见性和 AWDL 接口";}
     public Engine Engine { get; } = new();
     public MtaEngine Mta { get; } = new();
     public LocalSendEngine LocalSend { get; } = new();
@@ -200,12 +207,13 @@ public sealed class App : Application
         try { Shell.Register(Settings.StartWithWindows); } catch (Exception) { }
         ApplyTheme();
         AuroraUi = new(Aurora.AuroraOptions.Load(), Model.Files, Model.Devices, Answer, SendTo, CancelAuroraTask, openSend: ShowSendWindow);
+        AuroraUi.FaultLogged+=EngineLog;
         AuroraUi.Resonance.StatusChanged+=()=>{if(AuroraUi.Resonance.LastError.Length>0)EngineLog("Aurora Resonance: "+AuroraUi.Resonance.LastError);};
         AuroraUi.PresentationChanged += () =>
         {
             foreach (var request in _requests.Values)
             {
-                if (AuroraUi.Options.Enabled && AuroraUi.Options.ReceiveAnimation) DetachAsk(request); else AttachAsk(request);
+                if (AuroraUi.RuntimeAvailable && AuroraUi.Options.Enabled && AuroraUi.Options.ReceiveAnimation) DetachAsk(request); else AttachAsk(request);
             }
         };
         CreateTray();
@@ -236,7 +244,7 @@ public sealed class App : Application
                      (string?)o["event"] == "send" && (string?)o["state"] is "done" or "sent" or "failed" or "declined" or "cancelled"))
                 OnEngine(o);
         });
-        Engine.Event += (_, o) => EngineLog(o.ToJsonString());
+        Engine.Event += (_, o) => { if (!ProgressTooSoon(o)) EngineLog(o.ToJsonString()); };
         Engine.Log += EngineLog;
         Mta.Event += o => Dispatcher.BeginInvoke(() => OnEngine(o));
         Mta.Event += o =>
@@ -355,6 +363,26 @@ public sealed class App : Application
     }
 
     static readonly object EngineLogLock = new();
+    static readonly Dictionary<string, DateTime> ProgressLogged = [];
+
+    /// AirDrop progress ("send" while sending, "incoming") arrives about ten times a
+    /// second per transfer and pushed everything else out of the 1 MB engine.log;
+    /// keep the first one and then one every two seconds per transfer.
+    static bool ProgressTooSoon(JsonObject o)
+    {
+        var ev = (string?)o["event"];
+        if (ev != "incoming" && !(ev == "send" && (string?)o["state"] == "sending")) return false;
+        var key = ev + ":" + (string?)o["id"];
+        var now = DateTime.UtcNow;
+        lock (ProgressLogged)
+        {
+            if (ProgressLogged.TryGetValue(key, out var last) && now - last < TimeSpan.FromSeconds(2)) return true;
+            if (ProgressLogged.Count > 64) ProgressLogged.Clear();
+            ProgressLogged[key] = now;
+        }
+        return false;
+    }
+
 
     /// <summary>The engine's events and stderr, kept in %LocalAppData%\nekodrop\engine.log (1 MB, one old copy).</summary>
     static void EngineLog(string line)
@@ -767,10 +795,10 @@ public sealed class App : Application
     /// <summary>The share sheet: what is being sent, and who to send it to.</summary>
     public void ShowSendWindow()
     {
-        if (AuroraUi is { Options.Enabled: true, Options.SendAnimation: true } aurora)
+        if (AuroraUi is { RuntimeAvailable: true, Options.Enabled: true, Options.SendAnimation: true } aurora)
         {
             Service.Wake(); LookForAirDrop(true); Mta.Look(true); LocalSend.Look(true); QuickShare.Look(true); Huawei.Look(true);
-            aurora.ShowSend(); return;
+            aurora.ShowSend(); if(aurora.RuntimeAvailable)return;
         }
         Service.Wake();
         if (_send is null)
@@ -801,14 +829,14 @@ public sealed class App : Application
         Resources.MergedDictionaries.Add(_styles);
     }
 
+    internal bool IsQuitting=>_quitting;
     SettingsWindow? _settings;
 
     /// <summary>The settings, at a tab: general, network, hardware or updates.</summary>
     public void ShowSettings(string tab)
     {
-        _settings?.Close();
-        _settings = new SettingsWindow(tab);
-        _settings.Closed += (s, _) => { if (_settings == s) _settings = null; };
+        if(_settings is null){_settings=new SettingsWindow(tab);_settings.Closed+=(s,_)=>{if(_settings==s)_settings=null;};}
+        else _settings.Reload(tab);
         _settings.Show();
         _settings.Activate();
     }
@@ -1038,20 +1066,6 @@ public sealed class App : Application
         Model.Devices.Any(d => d.Busy) || Model.Requests.Count > 0 || _airDropActive.Count > 0 || _sendInfo.Count > 0;
 
     /// <summary>
-    /// Releases the hidden main window once idle so WPF frees its visual tree and
-    /// D3D render surfaces; reopening rebuilds it from Model and Settings.
-    /// </summary>
-    void ReleaseHiddenWindow()
-    {
-        if (_window is not { IsVisible: false } w) return;
-        if (w.HasActiveDialog || w.OwnedWindows.Count > 0 || HasActiveTransfer()) return;
-        _window = null;
-        w.Releasing = true;
-        w.Close();
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
-    }
-
-    /// <summary>
     /// The panel or the send window went away: keep looking a while (90 s), and
     /// for as long as a send or a request is under way, so devices, a send's
     /// progress and its outcome are all still there when the panel opens again.
@@ -1071,7 +1085,7 @@ public sealed class App : Application
             LocalSend.Look(false);
             QuickShare.Look(false);
             Huawei.Look(false);
-            ReleaseHiddenWindow();
+            // Keep one quiescent main HWND for the application lifetime; do not recreate capture resources on every reopen.
         };
         _lookTimer.Start();
     }
@@ -1296,7 +1310,7 @@ public sealed class App : Application
     /// or engine id names, or one put there for it (the sender was not among the
     /// devices found). The name is display only, never an identity.
     /// </summary>
-    void AttachAsk(Request r) { if (AuroraUi is not { Options.Enabled: true, Options.ReceiveAnimation: true }) DeviceRoster.Attach(Model.Devices, r); }
+    void AttachAsk(Request r) { if (AuroraUi is not { RuntimeAvailable: true, Options.Enabled: true, Options.ReceiveAnimation: true }) DeviceRoster.Attach(Model.Devices, r); }
 
     void DetachAsk(Request r)
     {
@@ -1468,6 +1482,11 @@ public sealed class App : Application
 
     void OnEngine(JsonObject o)
     {
+        if((string?)o["event"]=="discovery-health"){
+            var sockets=o["sockets"] as System.Text.Json.Nodes.JsonArray;
+            DiscoveryStatus=sockets is null||sockets.Count==0?"尚无接收广播：请检查接收可见性、AWDL 接口与协议引擎。":string.Join("；",sockets.OfType<JsonObject>().Select(s=>$"{((string?)s["role"]=="Announcer"?"接收广播":"附近设备查询")}：{((bool?)s["workerAlive"]==true?"运行中":"已停止")}，连续发送失败 {(int?)s["failures"]??0} 次"))+"。广播正常不等同于 iPhone 已发现此电脑，请继续真机验证。";
+            EngineLog(DiscoveryStatus);return;
+        }
         var ev = (string?)o["event"];
         var id = (string?)o["id"] ?? "";
         try
@@ -1611,7 +1630,7 @@ public sealed class App : Application
                 }
                 else
                 {
-                    if (AuroraUi is not { Options.Enabled: true, Options.ReceiveAnimation: true }) Shell.AskToast(id, sender, what, preview, allowAlways: !isBridge);
+                    if (AuroraUi is not { RuntimeAvailable: true, Options.Enabled: true, Options.ReceiveAnimation: true }) Shell.AskToast(id, sender, what, preview, allowAlways: !isBridge);
                 }
                 break;
             }

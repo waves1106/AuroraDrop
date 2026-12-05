@@ -1,5 +1,5 @@
-# Compile a new candidate without installing it. Runtime redistribution is a separate audit.
-param([Parameter(Mandatory)][string]$RuntimeStage,[Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$OutDir,[string]$FrozenNative='',[string]$OpenJpegSource='')
+﻿# Compile a new candidate without installing it. Runtime redistribution is a separate audit.
+param([Parameter(Mandatory)][string]$RuntimeStage,[Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$OutDir,[string]$FrozenNative='',[string]$OpenJpegSource='', [Parameter(Mandatory)][string]$TapBundle)
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 $OutDir=[IO.Path]::GetFullPath($OutDir)
@@ -23,11 +23,25 @@ $base=[IO.Path]::GetFullPath($RuntimeStage).TrimEnd('\')
 foreach($f in Get-ChildItem -LiteralPath $base -Recurse -File){
   $relative=$f.FullName.Substring($base.Length+1)
   if($relative -like 'phase04-reports\*'){continue}
-  # Dependency installer and replaced codec are never redistributed.
-  if($relative -in @('tap-windows.exe','CoreJ2K.dll','CoreJ2K.Windows.dll')){continue}
+  # Replace any historical TAP installer only with the explicitly pinned bundle.
+  if($relative -in @('tap-windows.exe','CoreJ2K.dll','CoreJ2K.Windows.dll') -or $relative.StartsWith('tap\',[StringComparison]::OrdinalIgnoreCase)){continue}
   # Do not copy the SDK packaging/signing tool group. Preserve the sparse package.
   if($relative.StartsWith('shell\',[StringComparison]::OrdinalIgnoreCase) -and $relative -ine 'shell\nekodrop-shell.msix'){continue}
-  if($relative -match '(?i)(aurora\.local\.json|selftest|ui-start|test-results)' -or $f.Extension -match '(?i)^\.(mp3|wav|m4a|pfx|p12|pem|key|log)$'){throw "Personal/development member in runtime: $relative"}
+  # Default MP3s and fallback WAVs are product resources, not private audio.
+  # Always take them from the tracked source via the new client publish below.
+  if($f.Extension -match '(?i)^\.(mp3|wav|m4a)$'){
+    $soundSource = switch ($relative.ToLowerInvariant()) {
+      'sounds\arrival.mp3' { "$repo/app/assets/sounds/requested/Arrival.mp3" }
+      'sounds\completion.mp3' { "$repo/app/assets/sounds/requested/Completion.mp3" }
+      'sounds\arrival.wav' { "$repo/app/assets/sounds/Arrival.wav" }
+      'sounds\completion.wav' { "$repo/app/assets/sounds/Completion.wav" }
+      default { $null }
+    }
+    if(-not $soundSource -or -not(Test-Path -LiteralPath $soundSource) -or
+       (Get-FileHash -LiteralPath $f.FullName).Hash -ne (Get-FileHash -LiteralPath $soundSource).Hash){throw "Unrecognized audio resource in runtime: $relative"}
+    continue
+  }
+  if($relative -match '(?i)(aurora\.local\.json|selftest|ui-start|test-results)' -or $f.Extension -match '(?i)^\.(pfx|p12|pem|key|log)$'){throw "Private/development member in runtime: $relative"}
   $target=Join-Path $stage $relative;[void][IO.Directory]::CreateDirectory((Split-Path $target));Copy-Item -LiteralPath $f.FullName -Destination $target
 }
 foreach($file in Get-ChildItem -LiteralPath $client -Recurse -File){if($file.Name -match '(?i)(selftest|ui-start|test-results|aurora\.local\.json)'){throw 'Test/private output in clean client publish'}}
@@ -42,11 +56,12 @@ foreach($file in Get-ChildItem -LiteralPath "$repo/docs/licenses" -Recurse -File
  $destination=Join-Path "$stage/licenses/aurora" $relative;[void][IO.Directory]::CreateDirectory((Split-Path $destination));Copy-Item -LiteralPath $file.FullName -Destination $destination
 }
 Copy-Item -LiteralPath "$repo/docs/INSTALLATION.md","$repo/docs/RECOVERY.md" -Destination $stage
+& "$PSScriptRoot/stage-offline-tap.ps1" -Bundle $TapBundle -Stage $stage
 $sourceCommit=(& git -C $repo rev-parse HEAD).Trim()
 if($LASTEXITCODE){throw 'Source commit lookup failed'}
 @{sourceCommit=$sourceCommit;sourceUrl="https://github.com/waves1106/AuroraDrop/tree/$sourceCommit";publicationStatus='internal candidate; see SOURCE-AVAILABILITY.md';sdkSigningToolsBundled=$false} | ConvertTo-Json | Set-Content -LiteralPath "$stage/BUILD-PROVENANCE.json" -Encoding UTF8
 $version=([xml](Get-Content "$repo/app/client/NekoDrop.csproj" -Raw)).Project.PropertyGroup.Version | Where-Object {$_} | Select-Object -First 1
-[IO.File]::WriteAllText("$stage/README-INSTALL.txt","AuroraDrop $version Aurora Symphony. Full installed runtime, not portable. Read INSTALLATION.md and RECOVERY.md. No demonstration audio or SDK signing tools are bundled. See SOURCE-AVAILABILITY.md for corresponding source.")
+[IO.File]::WriteAllText("$stage/README-INSTALL.txt","AuroraDrop $version Aurora Symphony. Full installed runtime, not portable. Double-click Setup for bundled offline dependencies. Default startup/arrival: HomePod; default completion: haruudu. Read INSTALLATION.md and RECOVERY.md. No SDK signing tools are bundled. See SOURCE-AVAILABILITY.md for corresponding source and separate audio notices.")
 Copy-Item -LiteralPath "$repo/scripts/Start-AuroraDrop-Setup.ps1" -Destination $OutDir
 $iss=& "$PSScriptRoot/write-production-installer.ps1" -Stage $stage -OutDir $OutDir -Version $version
 & $Compiler /Q $iss
