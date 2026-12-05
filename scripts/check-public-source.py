@@ -14,7 +14,7 @@ for name in filter(None,paths):
             assert hashlib.sha256((root/name).read_bytes()).hexdigest()==approved_audio[name]
             assert (root/'app/assets/sounds/LICENSE.txt').is_file()
             continue
-        raise SystemExit('Private/media file: '+name)
+        raise SystemExit('Media asset requires recorded redistribution approval: '+name)
 text=(root/'README.md').read_text(encoding='utf-8')
 assert not re.search(r'[\u3400-\u9fff]',text)
 assert text.count('docs/assets/')==3
