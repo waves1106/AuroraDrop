@@ -1,3 +1,9 @@
+# Development candidate: offline TAP restoration
+
+The local `1.0.2-rc.3.offline1` installer revision restores offline dependencies. It is **NO-GO, not a public release**. Its application payload remains rc.3 commit `642c5bb`; only installer/dependency work changes. See [offline TAP audit](docs/offline-tap/AUDIT.md). The companion TAP corresponding-source archive contains OpenVPN TAP 9.27.0 source, the exact source-built DevCon and tapctl inputs, NSIS sources, licenses, generated installer script/configuration and rebuild recipes. The signed vendor driver is unchanged; the surrounding installer is an explicitly marked AuroraDrop derivative, not an OpenVPN-signed executable. Public redistribution clearance and clean offline Windows acceptance remain pending.
+
+The following section records the unchanged historical v1.0.1 release; its external-TAP policy does not describe this new local candidate.
+
 # Source availability — v1.0.1
 
 The original GPL v2 license, upstream ancestry and author acknowledgements remain unchanged. The first official binary release is v1.0.1 — Aurora Symphony. Its tag identifies accepted source commit e14f2988edb55e72c2814182bed72650a6ca4c91, matching the unchanged accepted source bundle and BUILD-PROVENANCE.json. The earlier source-only tag was retired after successful publication and anonymous verification; complete commit history is retained.

@@ -1,5 +1,6 @@
-# Set up the dedicated TAP-Windows bridge for Concurrent mode.
-param([switch]$Uninstall, [switch]$SelfTest, [switch]$PreflightOnly)
+﻿# Set up the dedicated TAP-Windows bridge for Concurrent mode.
+param([switch]$Uninstall, [switch]$SelfTest, [switch]$PreflightOnly, [switch]$AllowSharedRepair,
+      [string]$TransactionId=([guid]::NewGuid().ToString()), [string]$OnlyTransaction='')
 $ErrorActionPreference = 'Stop'
 $aliases = 'nekodrop', 'nekodrop-tap', 'nekodrop-tap-backup'
 $creatable = 'nekodrop', 'nekodrop-tap'
@@ -58,13 +59,7 @@ function New-TapName($adapters) {
   throw "Cannot create a dedicated TAP: '$($creatable -join "' and '")' are occupied. No existing adapter was changed."
 }
 
-function Get-TapForRemoval($adapters, $tapGuids, $createdGuid) {
-  foreach ($a in $adapters) {
-    # Before ownership was recorded, setup always created its TAP as 'nekodrop'.
-    if (($a.Name -eq 'nekodrop' -or ($a.Name -eq 'nekodrop-tap' -and $createdGuid -eq [string]([guid]$a.InterfaceGuid))) -and
-        $a.PnPDeviceID -and (Test-Tap $a $tapGuids)) { $a }
-  }
-}
+. (Join-Path $PSScriptRoot 'offline-tap.ps1')
 
 if ($SelfTest) {
   function Adapter($name, $id, $status = 'Disconnected') {
@@ -87,10 +82,10 @@ if ($SelfTest) {
   try { New-TapName @($vnic,$alt) | Out-Null } catch { $blocked = $true }
   if (-not $blocked) { throw 'accepted two occupied creation names' }
   $all = @($vnic,$vpn,$backup,$alt,$canonical)
-  $owned = @(Get-TapForRemoval $all $supported ([string]$alt.InterfaceGuid))
-  if ($owned.Count -ne 2 -or $owned -notcontains $canonical -or $owned -notcontains $alt) { throw 'wrong owned TAPs' }
-  $legacy = @(Get-TapForRemoval $all $supported ([string]$backup.InterfaceGuid))
-  if ($legacy.Count -ne 1 -or $legacy[0] -ne $canonical) { throw 'selected a reused or backup TAP for removal' }
+  $record=@{owner='AuroraDrop';created=$true;guid=[string]$alt.InterfaceGuid;pnpDeviceId=$alt.PnPDeviceID}
+  $owned = @(Get-OwnedTapForRemoval $all $supported $record)
+  if ($owned.Count -ne 1 -or $owned[0] -ne $alt) { throw 'wrong owned TAPs' }
+  if (@(Get-OwnedTapForRemoval $all $supported $null).Count) { throw 'unproven legacy ownership accepted' }
 
   & {
     $canonical.Status = 'Disconnected'
@@ -120,47 +115,51 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'TAP setup requires an administrator PowerShell.' }
 
 $stateDir = Join-Path $env:ProgramData 'nekodrop'
-$marker = Join-Path $stateDir 'installer-created-tap.guid'
+$marker = Join-Path $stateDir 'auroradrop-tap-ownership.json'
 if ($Uninstall) {
   $tapGuids = @(Get-TapGuids)
   $adapters = @(Get-NetAdapter -IncludeHidden)
-  $createdGuid = if (Test-Path -LiteralPath $marker -PathType Leaf) { ([string](Get-Content -Raw -LiteralPath $marker)).Trim() }
-  foreach ($a in @(Get-TapForRemoval $adapters $tapGuids $createdGuid)) {
+  $ownership = if (Test-Path -LiteralPath $marker -PathType Leaf) { Get-Content -Raw -LiteralPath $marker | ConvertFrom-Json }
+  if($OnlyTransaction -and $ownership.transaction -ne $OnlyTransaction){return}
+  foreach ($a in @(Get-OwnedTapForRemoval $adapters $tapGuids $ownership)) {
     & $native.Tools['pnputil.exe'] /remove-device $a.PnPDeviceID | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "pnputil /remove-device exited $LASTEXITCODE" }
   }
   return
 }
 
+$before = @(Get-NetAdapter -IncludeHidden | ForEach-Object InterfaceGuid)
+$dependency=Invoke-OfflineTapInstall -Source $PSScriptRoot -AllowSharedRepair:$AllowSharedRepair
 $selection = Get-TapSelection ([bool](Get-Service -Name NekoDropService -ErrorAction SilentlyContinue))
 $tap = $selection.Adapter
 $adapters = $selection.Adapters
 if (-not $tap) {
   $name = New-TapName $adapters
-  $dependency=Assert-TapPrerequisite
-  $tapinstall=$dependency.Tool;$tapinf=$dependency.Inf
-  $before = @($adapters | ForEach-Object InterfaceGuid)
   function Find-NewTap {
     $known = @(Get-TapGuids)
     $new = @(Get-NetAdapter -IncludeHidden | Where-Object {
-      $_.Status -ne 'Not Present' -and $before -notcontains $_.InterfaceGuid -and (Test-Tap $_ $known)
+      $_.Status -ne 'Not Present' -and $_.PnPDeviceID -and $before -notcontains $_.InterfaceGuid -and (Test-Tap $_ $known)
     })
     if ($new.Count -gt 1) { throw 'Several new TAP adapters appeared; cannot identify the installer-created one.' }
     if ($new.Count) { $new[0] }
   }
+  $tap=Find-NewTap # The fresh silent NSIS install can already create one.
   if (-not $tap) {
-    if (-not (Test-Path $tapinstall)) { throw 'tapinstall.exe is missing after TAP-Windows setup' }
-    & $tapinstall install $tapinf tap0901 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "tapinstall exited $LASTEXITCODE" }
-    Start-Sleep 3
-    $tap = Find-NewTap
+    # Upstream tapctl binds this instance only; unlike DevCon 'install' it
+    # does not force-update every other VPN's matching tap0901 device.
+    $create=Start-Process -FilePath $dependency.Tool -ArgumentList 'create --hwid tap0901' -WindowStyle Hidden -Wait -PassThru
+    if ($create.ExitCode -ne 0) { throw "tapctl exited $($create.ExitCode)" }
+    $deadline=(Get-Date).AddSeconds(30)
+    do{$tap=Find-NewTap;if($tap){break};Start-Sleep -Milliseconds 500}while((Get-Date) -lt $deadline)
   }
   if (-not $tap) { throw 'no new TAP adapter appeared' }
+  # Record before rename/configuration so cancellation/error rollback can
+  # identify only this newly-created device, including the canonical alias.
+  New-Item -ItemType Directory -Force $stateDir | Out-Null
+  if(Test-Path -LiteralPath $marker){Copy-Item -LiteralPath $marker -Destination ($marker+'.'+[DateTime]::UtcNow.Ticks+'.bak')}
+  @{owner='AuroraDrop';created=$true;guid=[string]([guid]$tap.InterfaceGuid);pnpDeviceId=$tap.PnPDeviceID;transaction=$TransactionId} |
+    ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
   Rename-NetAdapter -InputObject $tap -NewName $name
-  if ($name -eq 'nekodrop-tap') {
-    New-Item -ItemType Directory -Force $stateDir | Out-Null
-    Set-Content -LiteralPath $marker -Value ([string]([guid]$tap.InterfaceGuid)) -Encoding ASCII
-  }
   "created TAP adapter '$name' ($($tap.InterfaceDescription))"
 } else {
   $name = $tap.Name

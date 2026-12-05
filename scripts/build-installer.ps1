@@ -1,4 +1,4 @@
-# Builds every part of nekodrop, stages it in build\stage, and makes
+﻿# Builds every part of nekodrop, stages it in build\stage, and makes
 # build\nekodrop-<version>-setup.exe with Inno Setup 7.1.1 (or a zip without it).
 #   radio\    nekodrop-radio.exe (Intel) + Intel firmware, nekodrop-radio-rtl.exe (RTL8852CE),
 #             nekodrop-radio-rtw89.exe (RTL8922AE) + Realtek firmware,
@@ -10,7 +10,7 @@
 #   nekodrop.exe (client), NekoDropService.exe (service), install/uninstall scripts
 # -Offline skips the downloads (Python embeddable, TAP-Windows) and uses what
 # build\downloads already holds.
-param([switch]$Offline, [string]$PythonVersion = '3.12.8')
+param([switch]$Offline, [string]$PythonVersion = '3.12.8', [Parameter(Mandatory)][string]$TapBundle)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -206,7 +206,9 @@ if (Test-Path $py) {
   & "$PSScriptRoot\stage-quickshare.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
   & "$PSScriptRoot\stage-huawei.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
 } else { '  (no Python embeddable: the client falls back to a Python on PATH)' }
-# TAP-Windows is an independently installed official prerequisite, not a payload.
+# Offline installer, signed vendor driver and source-built Utilities are prepared
+# and pinned at build time. No runtime dependency downloader is generated.
+& "$PSScriptRoot/stage-offline-tap.ps1" -Bundle $TapBundle -Stage $stage
 
 'licenses'
 New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null

@@ -1,21 +1,17 @@
-# SPDX-License-Identifier: GPL-2.0-only
-# Invoked by the interactive setup launcher after elevation. Never downloads or installs a dependency silently.
+﻿# SPDX-License-Identifier: GPL-2.0-only
+# Compatibility launcher. The embedded offline dependency is handled by Setup.
 param([string]$Target,[string]$Bootstrap)
 $ErrorActionPreference='Stop'
 . (Join-Path $Bootstrap 'native-tools.ps1')
 . (Join-Path $Bootstrap 'migration-journal.ps1')
 Add-Type -AssemblyName PresentationFramework
-$ready=$false
-for($attempt=0;$attempt -lt 5;$attempt++){
- try{[void](Assert-TapPrerequisite);$ready=$true;break}
- catch{
-  $message="需要官方 TAP-Windows + Utilities。是：打开官方网站；否：安装完成后重新检测；取消：安全退出。`n`nOfficial TAP-Windows + Utilities is required. Yes: official download page. No: retry detection after installation. Cancel: exit without installation.`n`n$($_.Exception.Message)"
-  $answer=[Windows.MessageBox]::Show($message,'AuroraDrop',[Windows.MessageBoxButton]::YesNoCancel,[Windows.MessageBoxImage]::Information)
-  if($answer -eq 'Cancel'){throw 'Setup cancelled before system changes'}
-  if($answer -eq 'Yes'){Start-Process 'https://build.openvpn.net/downloads/releases/'}
- }
+. (Join-Path $Bootstrap 'offline-tap.ps1')
+$plan=Get-OfflineTapPlan (Get-TapDriverInventory)
+if($plan.RequiresConsent){
+ $answer=[Windows.MessageBox]::Show("共享 TAP 需要升级或修复，可能影响其他 VPN；请先关闭 VPN。是否授权内置依赖离线修复？`nShared TAP repair may affect other VPNs. Close VPNs first. Allow bundled offline repair?",'AuroraDrop',[Windows.MessageBoxButton]::YesNo,[Windows.MessageBoxImage]::Warning)
+ if($answer -ne 'Yes'){throw 'TAP repair declined before changes'}
+ 'ALLOW_TAP_REPAIR'
 }
-if(-not $ready){throw 'TAP 检测未通过 / TAP prerequisite is still missing or invalid'}
 $service=Get-CimInstance Win32_Service -Filter "Name='NekoDropService'"
 $owner=Get-LifecycleServiceOwner $service
 if($owner -and $owner.Executable -ine (Join-Path $Target 'NekoDropService.exe')){

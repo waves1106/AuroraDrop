@@ -17,7 +17,7 @@
 # is checked while the script is parsed, before param(), so -SelfTest could not
 # run on a build machine without them. The same check is made below instead,
 # before anything is written.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [switch]$PreflightOnly, [switch]$AllowServiceSwitch, [switch]$InnoBootstrap)
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [switch]$PreflightOnly, [switch]$AllowServiceSwitch, [switch]$InnoBootstrap, [switch]$AllowTapRepair)
 $ErrorActionPreference = 'Stop'
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
@@ -508,6 +508,7 @@ try {
   if ($PreflightOnly) { $native | ConvertTo-Json -Depth 5; exit 0 }
   Assert-LifecycleTarget $Target -AllowServiceSwitch:$AllowServiceSwitch -AllowInnoBootstrap:$InnoBootstrap
   Assert-InstallPayload $PSScriptRoot
+  if($native.ExternalTap.RequiresConsent -and -not $AllowTapRepair){throw 'Shared TAP repair requires explicit consent / 共享 TAP 修复需要明确授权'}
   . (Join-Path $PSScriptRoot 'native-signing.ps1')
 } catch { Write-Error -ErrorAction Continue ("PREFLIGHT FAILED: " + $_.Exception.Message); exit 1 }
 
@@ -537,8 +538,11 @@ if(Test-Path -LiteralPath $previousError){Move-Item -LiteralPath $previousError 
 if (-not $DryRun) { Start-Transcript (Join-Path $LogDir ('install-'+[DateTime]::UtcNow.Ticks+'.log')) | Out-Null }
 $native | ConvertTo-Json -Depth 5 | Write-Output
 $script:ServiceWasRunning = $false
+$script:TapTransaction=[guid]::NewGuid().ToString()
 trap {
   $_ | Out-String | Set-Content (Join-Path $LogDir 'install-error.txt') -Encoding utf8
+  try{ & "$Source\setup-tap.ps1" -Uninstall -OnlyTransaction $script:TapTransaction | Out-Host }
+  catch{ $_ | Out-String | Set-Content (Join-Path $LogDir 'tap-rollback-error.txt') -Encoding utf8 }
   if($script:LifecycleJournal){
     try{
       $prior=Restore-LifecyclePublicPayload $script:LifecycleJournal
@@ -589,6 +593,11 @@ if (-not ($pnpAll | Where-Object { Test-SupportedWifiCard $_ })) {
   } catch { }
   if (-not $refusal) { $refusal = $NoSupportedCard }
   throw $refusal
+}
+
+'Offline dependencies'
+Step 'validate/install offline TAP before stopping any existing application' {
+  & "$Source\setup-tap.ps1" -AllowSharedRepair:$AllowTapRepair -TransactionId $script:TapTransaction | Out-Host
 }
 
 'Files'
@@ -659,7 +668,7 @@ public static extern bool MoveFileEx(string from, string to, int flags);
   # have been started again meanwhile): retry, and say who holds it.
   for ($try = 1; ; $try++) {
     try {
-      Copy-Item "$Source\*" $Target -Recurse -Force -Exclude 'install.ps1', 'tap-windows.exe', 'shell'
+      Copy-Item "$Source\*" $Target -Recurse -Force -Exclude 'install.ps1', 'shell'
       break
     } catch {
       $held = Stop-FromTarget
@@ -766,10 +775,6 @@ Step 'add it to the driver store (binds nothing)' {
 }
 
 'Network'
-Step "nekodrop's own TAP adapter (DHCP) for Wi-Fi beside AirDrop" {
-  try { & "$Source\setup-tap.ps1" | Out-Host }
-  catch { "    TAP adapter not ready ($($_.Exception.Message)); concurrent mode will fall back to on-demand" }
-}
 Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share and Huawei Share (local subnet)' {
   Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   $common = @{ Group = $FirewallGroup; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = 'fe80::/64' }
