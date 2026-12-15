@@ -131,9 +131,15 @@ public:
   using AggStats = RadioAggStats;
   const AggStats &agg_stats() const { return _agg_stats; }
   bool rx_ba_open(unsigned tid) const { return tid < 8 && (_ba_tids >> tid) & 1; }
-  /* Promiscuous receive on the listener on/off (off while a BA session is busy). */
+  /* Promiscuous receive on the listener on/off (off while a BA session is open). */
   bool set_promiscuous(bool on);
   bool promiscuous() const { return _promisc; }
+  bool same_channel_station() const {
+    return !mld_path() && _opt.mac_type == MacType::Listener && _sta_mac_added &&
+           _sta.channel == _channel;
+  }
+  bool same_channel_probe() const { return _same_chan_probe; }
+  bool set_same_channel_probe(bool on);
   /* Asks the firmware for a regulatory domain ("CN", "US"...). True if taken. */
   bool set_country(const std::string &alpha2);
   /* The firmware's own country notice (MCC_CHUB_UPDATE, e.g. learned from
@@ -173,7 +179,7 @@ public:
     _sta.ht = p.ht;
     _sta.vht = p.vht;
     _sta.mimo = p.mimo;
-    _sta.width = p.width;
+    _sta.width = (_sta_shared_binding && p.width > _width) ? _width : p.width;
     _sta.beacon_int = p.beacon_int;
     _sta.he = p.he && sta_he_capable();
     _sta.ap_he = p.ap_he;
@@ -193,13 +199,18 @@ public:
   uint64_t sta_tx_rts_fail() const { return _sta_tx_rts_fail; }
   uint64_t sta_ring_full() const { return _sta_ring_full; }
   unsigned sta_ring_queued() const { return _staq.queued; }
+  bool sta_tx_has_room() const {
+    return _sta_queue_enabled && !_fw_error && !_sta_paused && _staq.count > 2 &&
+           _staq.queued < _staq.count - 2;
+  }
   unsigned sta_tx_failed() const { return _sta_tx_failed; }
   unsigned sta_tx_submitted() const { return _sta_tx_submitted; }
   uint32_t sta_tx_last_rate() const { return _sta_tx_last_rate; }
   uint32_t sta_tx_ba_notifs() const { return _sta_agg_notifs; }
   /* `encrypt`: the station's keys are installed and the frame carries the
    * protected bit; the firmware adds the CCMP header and MIC. */
-  int sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt);
+  int sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt, bool kick = true);
+  void sta_kick_tx();
   bool sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window);
   bool sta_remove_rx_ba(unsigned tid);
   /* Station TX A-MPDU / Block Ack on TID 0 (QoS Data, gated by DataPlaneAccel). */
@@ -261,7 +272,7 @@ public:
 
 private:
   struct TxRing {
-    DmaBuf desc, bc_tbl, cmd;
+    DmaBuf desc, bc_tbl;
     std::vector<DmaBuf> payload; /* one 4 KiB page per slot */
     std::vector<DmaBuf> cmd_slot; /* data ring: one page per slot for the TX command */
     unsigned count = 0, qid = 0, cur = 0, tail = 0, queued = 0;
@@ -380,7 +391,6 @@ private:
   /* A received MPDU into Block Ack reordering, then up (emit_rx). */
   void rx_in(const RxFrame &f, uint32_t reorder_data, bool amsdu, bool last_subframe);
   void emit_rx(const RxFrame &f);
-  void sta_reorder_close_all();
   void handle_tx_resp(const uint8_t *payload, size_t len, unsigned slot);
   int transmit_on(TxRing &ring, const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt,
                   bool kick = true);
@@ -396,7 +406,6 @@ private:
   RxHandler _on_rx;
   bool _scan_configured = false, _scan_running = false, _scan_succeeded = false;
   bool scan_config();
-  std::vector<uint8_t> _unpadded; /* handle_mpdu's scratch */
   TxStatusHandler _on_tx;
   /* Frames that arrive while a command waits for its answer: the handler may
    * send commands itself, so they are delivered once no command is waiting
@@ -442,6 +451,7 @@ private:
   size_t _rx_buf_bytes = 4096;
   std::vector<DmaBuf> _fw_sections; /* kept until the card is reset */
   unsigned _rx_cur = 0;
+  unsigned _last_rx_doorbell = ~0u;
   std::vector<unsigned> _rx_inflight; /* buffers being handled, oldest first (re-entrant poll) */
   TxRing _cmdq, _dataq, _staq, _sta_aggq, _aggq;
   bool _sta_agg_queue_enabled = false;
@@ -504,8 +514,10 @@ private:
   unsigned _sta_tx_acked = 0, _sta_tx_failed = 0, _sta_tx_fail_logged = 0, _sta_tx_submitted = 0;
   uint32_t _sta_tx_last_rate = 0;
   bool _promisc = true;
+  bool _same_chan_probe = false;
   bool _ba_station = false;
   uint8_t _ba_peer[6] = {}, _ba_tids = 0, _ba_token[8] = {};
+  uint8_t _ba_baid[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   /* Bz: one firmware station per AWDL Block Ack peer (IWX_BZ_PEER_STA_ID..),
    * so peers taking turns keep their sessions; the least recently used goes
    * when another arrives. */

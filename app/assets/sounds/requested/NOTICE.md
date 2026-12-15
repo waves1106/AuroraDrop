@@ -1,6 +1,6 @@
-# Public default audio — AuroraDrop 1.0.2
+# Public default audio — AuroraDrop 1.1.0
 
-The public release uses the existing original CC0 arrival sound and haruudu completion. The maintainer explicitly authorized this temporary public arrival substitution; the complete local edition is retained. The HomePod recording is not included in the public repository, source or binaries. Users may import their own authorized audio.
+The public release uses the existing original CC0 arrival sound and haruudu completion. The assets are used for in-app playback. Users may import their own authorized audio.
 
 | Runtime file | Role | SHA-256 | License |
 |---|---|---|---|

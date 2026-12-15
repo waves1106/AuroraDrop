@@ -378,37 +378,71 @@ bool MtkDevice::poll_reg(uint32_t addr, uint32_t mask, uint32_t want, unsigned t
 /* --------------------------------------------------------------------------
  * Probe & Power Management
  * -------------------------------------------------------------------------- */
+/* NekoDropService looks for this text: it then stops retrying and keeps the vendor driver
+ * off the card (#338). Keep it in step with Supervisor.OffBusMarker. */
+static const char *const kOffBus = "the card stopped answering on PCIe (every register reads 0xffffffff)";
+
+/* The PCIe MAC, the always-on power control and the Wi-Fi subsystem all read all-ones: the
+ * device is off the bus, not merely asleep or owned by the firmware. */
+bool MtkDevice::off_bus() {
+  return _proxy.read32(MT_PCIE_MAC_PM) == 0xffffffffu && rr(MT_CONN_ON_LPCTL) == 0xffffffffu &&
+         rr(MT_WFSYS_SW_RST_B) == 0xffffffffu;
+}
+
 bool MtkDevice::driver_own(std::string &error) {
+  auto owned = [this](uint32_t &lpctl, uint32_t &rst) {
+    lpctl = rr(MT_CONN_ON_LPCTL);
+    rst = rr(MT_WFSYS_SW_RST_B);
+    return lpctl != 0xdeadfeedu && (lpctl & PCIE_LPCR_HOST_OWN_SYNC) == 0 &&
+           rst != 0xdeadfeedu && rst != 0xffffffffu;
+  };
+  auto handshake = [&](unsigned timeout_ms, uint32_t &lpctl, uint32_t &rst) {
+    const uint64_t deadline = now_ms() + timeout_ms;
+    for (;;) {
+      wr(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_CLR_OWN);
+      for (int i = 0; i < 50; i++) {
+        if (owned(lpctl, rst)) return true;
+        if (now_ms() >= deadline) return false;
+        plat::sleep_ms(1);
+      }
+    }
+  };
+
   /* If already driver-owned (OWN_SYNC == 0 and WFSYS_RST valid), do NOT write CLR_OWN again:
    * writing redundant CLR_OWN while in ROM mode can desync the ROM's LPCTL state machine. */
-  {
-    const uint32_t lpctl = rr(MT_CONN_ON_LPCTL);
-    const uint32_t rst = rr(MT_WFSYS_SW_RST_B);
-    if (lpctl != 0xdeadfeedu && (lpctl & PCIE_LPCR_HOST_OWN_SYNC) == 0 &&
-        rst != 0xdeadfeedu && rst != 0xffffffffu) {
-      return true;
-    }
+  uint32_t lpctl = 0, rst = 0;
+  if (owned(lpctl, rst)) return true;
+  if (handshake(500, lpctl, rst)) return true;
+  if (off_bus()) {
+    error = kOffBus;
+    return false;
   }
 
-  const uint64_t deadline = now_ms() + 500;
-  for (;;) {
-    wr(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_CLR_OWN);
-
-    for (int i = 0; i < 50; i++) {
-      const uint32_t lpctl = rr(MT_CONN_ON_LPCTL);
-      const uint32_t rst = rr(MT_WFSYS_SW_RST_B);
-      if (lpctl != 0xdeadfeedu && (lpctl & PCIE_LPCR_HOST_OWN_SYNC) == 0 &&
-          rst != 0xdeadfeedu && rst != 0xffffffffu) {
-        return true;
-      }
-      if (now_ms() >= deadline) {
-        error = "timeout waiting for driver own (LPCTL=" + hex32(lpctl) +
-                " WFSYS_RST=" + hex32(rst) + ")";
-        return false;
-      }
-      plat::sleep_ms(1);
-    }
+  /* Recovery, only reached when the normal handshake already failed (#66): after Windows
+   * slept in the middle of a radio start, the card came back with OWN_SYNC stuck and the
+   * Wi-Fi subsystem held in reset (WFSYS_RST=0, as the crash close-ops leave it), and every
+   * later start, and the vendor driver, failed here. Release the subsystem reset if it is
+   * held, then do the upstream order once: hand ownership to the firmware (SET_OWN) and
+   * take it back (CLR_OWN). */
+  const std::string first = "LPCTL=" + hex32(lpctl) + " WFSYS_RST=" + hex32(rst);
+  if (rst != 0xdeadfeedu && rst != 0xffffffffu && (rst & WFSYS_SW_RST_B) == 0) {
+    log("driver own timed out with the Wi-Fi subsystem held in reset (" + first +
+        "); releasing it and retrying");
+    set(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B);
+    poll_reg(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 500);
+    plat::sleep_ms(50);
+  } else {
+    log("driver own timed out (" + first + "); handing ownership to the firmware and retrying");
   }
+  wr(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_SET_OWN);
+  poll_reg(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_OWN_SYNC, PCIE_LPCR_HOST_OWN_SYNC, 50);
+  if (handshake(500, lpctl, rst)) {
+    log("driver own recovered (LPCTL=" + hex32(lpctl) + " WFSYS_RST=" + hex32(rst) + ")");
+    return true;
+  }
+  error = "timeout waiting for driver own (" + first + "; after recovery LPCTL=" + hex32(lpctl) +
+          " WFSYS_RST=" + hex32(rst) + ")";
+  return false;
 }
 
 bool MtkDevice::wfsys_reset(std::string &error) {
@@ -418,7 +452,13 @@ bool MtkDevice::wfsys_reset(std::string &error) {
   clear(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B);
   plat::sleep_ms(50);
   set(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B);
-  if (!poll_reg(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 500)) {
+  /* 2 s, not 500 ms: an MT7921 taken back after an idle spell was still at RST=1 then (#338).
+   * A card that is ready sooner is not held up. */
+  if (!poll_reg(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 2000)) {
+    if (off_bus()) {
+      error = kOffBus;
+      return false;
+    }
     error = "timeout waiting for WFSYS_SW_INIT_DONE (RST=" + hex32(rr(MT_WFSYS_SW_RST_B)) + ")";
     return false;
   }
@@ -1284,6 +1324,11 @@ bool MtkDevice::open(const Options &options, std::string &error) {
     _country = "US";
   }
   if (!probe(error)) return false;
+  /* Quiet what the vendor driver may have left running before its subsystem is reset under
+   * it: no PCIe L0s, no WFDMA, no interrupts (#338). */
+  set(MT_PCIE_MAC_PM, MT_PCIE_MAC_PM_L0S_DIS);
+  std::string dma_error;
+  if (!dma_disable(false, dma_error)) log("note: " + dma_error + " before the subsystem reset");
   /* Reset WF subsystem out of any previous OS driver firmware state into clean ROM boot. */
   if (!wfsys_reset(error)) return false;
   if (!driver_own(error)) return false;
@@ -2957,13 +3002,19 @@ void MtkDevice::close() {
           " MDP_DCR0=" + hex32(rr(MT_MDP_DCR0)));
     }
     std::string err;
-    /* Stop WFDMA (including full WFDMA logic reset) and wait for TX/RX_DMA_BUSY == 0
-     * BEFORE resetting WFSYS and BEFORE DmaPool32 frees any AWE physical pages (#72). */
-    (void)dma_disable(true, err);
-    if (wfsys_reset(err)) {
-      /* Chip is cleanly halted and back in ROM-ready state; clear crash-only close_ops
-       * so RpEvtFileCleanup does not re-assert WFSYS reset on normal handle close. */
+    /* Nothing to halt on a card that left the bus, and no more register writes to it (#338). */
+    if (off_bus()) {
+      log(kOffBus);
       _proxy.set_close_ops({});
+    } else {
+      /* Stop WFDMA (including full WFDMA logic reset) and wait for TX/RX_DMA_BUSY == 0
+       * BEFORE resetting WFSYS and BEFORE DmaPool32 frees any AWE physical pages (#72). */
+      (void)dma_disable(true, err);
+      if (wfsys_reset(err)) {
+        /* Chip is cleanly halted and back in ROM-ready state; clear crash-only close_ops
+         * so RpEvtFileCleanup does not re-assert WFSYS reset on normal handle close. */
+        _proxy.set_close_ops({});
+      }
     }
   }
   _dma_running = false;

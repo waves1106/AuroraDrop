@@ -284,9 +284,11 @@ public static partial class MediaHelper
         return c;
     }
 
+
+
     /// <summary>
     /// Ensures a preview icon saved from AirDrop Ask's FileIcon is toast-ready (.jpg/.png).
-    /// Decodes Apple's JPEG 2000 (.jp2) icons via bounded OpenJPEG; returns null if unreadable.
+    /// Decodes Apple's JPEG 2000 (.jp2) icons via OpenJPEG; returns null if unreadable.
     /// </summary>
     public static string? PrepareToastPreview(string? path)
     {

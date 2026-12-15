@@ -36,7 +36,7 @@ public sealed class AuroraSettingsWindow : Window
         });
         Button("恢复动画与快捷键默认值",()=>{var d=new AuroraOptions();o.Direction=d.Direction;o.Brightness=d.Brightness;o.Opacity=d.Opacity;o.Speed=d.Speed;o.Glow=d.Glow;o.SendKey=d.SendKey;o.AcceptKey=d.AcceptKey;o.RejectKey=d.RejectKey;o.HideKey=d.HideKey;o.RestoreKey=d.RestoreKey;Close();new AuroraSettingsWindow(controller,classic,save).Show();});
         Button("应用并保存",()=>{if(!controller.RegisterKeys(classic)){MessageBox.Show(this,controller.ShortcutError);return;}if(save)o.Save();Close();});
-        Button("上游项目与手动更新信息",()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/zheznanohana/nekodrop"){UseShellExecute=true}));
-        Label("开发版本没有独立更新源；禁止运行上游安装器覆盖当前衍生版本。全屏策略、GPU 设备丢失恢复和完整 DPI 验收仍待完成。");
+        Button("AuroraDrop 发布信息",()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/waves1106/AuroraDrop/releases"){UseShellExecute=true}));
+        Label("v1.1.0 仅发布源码，没有 Windows 安装包或自动升级。");
     }
 }

@@ -1,11 +1,12 @@
 # Builds winawdl's AWDL daemon (awdld.exe, OWL on Windows) with MinGW-w64 GCC,
 # into third_party\winawdl\build\awdl. OWL is GNU C, which MSVC does not take.
 # -MinGW is the bin directory of a MinGW-w64 GCC (WinLibs or Strawberry).
-param([string]$MinGW = '')
+param([string]$MinGW = '', [string]$Source = '')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
 $winawdl = "$repo\third_party\winawdl"
+if ($Source) { $winawdl = (Resolve-Path -LiteralPath $Source).Path }
 $tools = Initialize-Toolchain
 
 if (-not $MinGW) {

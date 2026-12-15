@@ -45,3 +45,18 @@ function Invoke-AuroraSigning([string]$Path,[Security.Cryptography.X509Certifica
   $verified=[AuroraDrop.InstallSigning]::aurora_verify_signature($full,$Certificate.Handle)
   if($verified -lt 0){throw ('Native signature verification failed for {0}: HRESULT 0x{1:X8}' -f $full,$verified)}
 }
+
+function Test-AuroraTrustMatch($Entry,$Expected) {
+  return ($null -ne $Entry -and $null -ne $Expected -and $Expected.Thumbprint -match '^[a-fA-F0-9]{40}$' -and
+          $Entry.Thumbprint -eq $Expected.Thumbprint -and $Expected.RawData.Length -gt 0 -and
+          [Convert]::ToBase64String($Entry.RawData) -ceq [Convert]::ToBase64String($Expected.RawData))
+}
+
+function Remove-AuroraTrustEntry([ValidateSet('Root','TrustedPublisher')][string]$Store,$Expected) {
+  if ($Expected.Thumbprint -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid signing thumbprint' }
+  $exact = "Cert:\LocalMachine\$Store\$($Expected.Thumbprint)"
+  if (!(Test-Path -LiteralPath $exact -ErrorAction Stop)) { return }
+  $entry = Get-Item -LiteralPath $exact -ErrorAction Stop
+  if (!(Test-AuroraTrustMatch $entry $Expected)) { throw 'Trust entry does not belong to this transaction' }
+  Remove-Item -LiteralPath $exact -ErrorAction Stop
+}

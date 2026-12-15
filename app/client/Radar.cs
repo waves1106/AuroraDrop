@@ -18,24 +18,28 @@ public readonly record struct RadarGeometry(Point Center, double Orbit, double I
     /// <summary>A device's whole box: 4 px padding, icon, name and status below it.</summary>
     public const double NodeWidth = 112, NodeHeight = 4 + Node + 4 + 18 + 17 + 6; // CJK lines need the extra pixels
     /// <summary>"This PC" in the middle.</summary>
-    public const double Hub = 58;
+    public const double Hub = 64;
+    public double Horizontal { get; init; }
     /// <summary>More devices than this go to the list.</summary>
     public const int MaxOnRadar = 8;
 
     public static RadarGeometry For(Size stage)
     {
-        var center = new Point(stage.Width / 2, stage.Height / 2);
+        var center = new Point(stage.Width / 2, stage.Height / 2 - 14);
         // The orbit keeps every device box inside the stage. A box hangs its name
         // below the icon, so the lowest device needs more room than the top one;
         // no count up to MaxOnRadar puts a device lower than sin = 0.93 (eight
         // devices, the pair at 67.5 degrees), and only odd counts put one at the top.
-        var byWidth = stage.Width / 2 - NodeWidth / 2 - 8;
-        var byTop = stage.Height / 2 - Node / 2 - 8;
-        var byBottom = (stage.Height / 2 - (NodeHeight - Node / 2) - 8) / 0.93;
+        var byWidth = stage.Width / 2 - NodeWidth / 2 - 24;
+        var byTop = center.Y - Node / 2 - 9;
+        var byBottom = (stage.Height - center.Y - (NodeHeight - Node / 2) - 8) / 0.93;
         // Never so small that an upper device's status/speed line reaches the hub or its receiving ring.
-        var orbit = Math.Max(Hub / 2 + NodeHeight - Node / 2 + 18, Math.Min(byWidth, Math.Min(byTop, byBottom)));
+        var orbit = Math.Clamp(Math.Min(byWidth, Math.Min(byTop, byBottom)), 92, 264);
         // Two guide rings as in the design (154 and 248 px there): the orbit and one inside it.
-        return new RadarGeometry(center, orbit, orbit * 0.62, orbit * 1.05);
+        return new RadarGeometry(center, orbit, orbit * 0.60, orbit * 1.05)
+        {
+            Horizontal = Math.Max(orbit, Math.Min(byWidth, orbit * 1.24))
+        };
     }
 
     /// <summary>
@@ -50,7 +54,7 @@ public readonly record struct RadarGeometry(Point Center, double Orbit, double I
     {
         if (n == 1) return new Point(Center.X, Center.Y - Orbit);
         var a = Angle(i, n);
-        return new Point(Center.X + Orbit * Math.Cos(a), Center.Y + Orbit * Math.Sin(a));
+        return new Point(Center.X + Horizontal * Math.Cos(a), Center.Y + Orbit * Math.Sin(a));
     }
 }
 
@@ -320,7 +324,7 @@ public static class Motion
 {
     /// <summary>Set by --snapshot: the build machine has animations off, and the pictures should show the ripple.</summary>
     public static bool ForceOn { get; set; }
-    public static bool Reduced => !ForceOn && !SystemParameters.ClientAreaAnimation;
+    public static bool Reduced => !ForceOn && (!SystemParameters.ClientAreaAnimation || Application.Current is App { Settings.ReduceMotion: true });
 
     static readonly IEasingFunction Out = new FluentEase();
     static readonly IEasingFunction In = new FluentEase { X1 = 0.7, Y1 = 0, X2 = 1, Y2 = 0.5 }; // Fluent "accelerate"

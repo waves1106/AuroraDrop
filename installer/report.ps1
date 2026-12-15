@@ -71,8 +71,9 @@ $WifiChips = @{
   '14C3:0616' = @('supported-mtk', 'MediaTek MT7922 (AMD RZ616)')
   '14C3:7925' = @('supported-mt7925', 'MediaTek MT7925')
   '14C3:0717' = @('supported-mt7925', 'MediaTek MT7925 (AMD RZ717)')
-  '14C3:7927' = @('mtk', 'MediaTek MT7927 (Wi-Fi 7)')
-  '14C3:6639' = @('mtk', 'MediaTek MT7927 (Wi-Fi 7)')
+  '14C3:7927' = @('supported-mt7927', 'MediaTek MT7927 (Wi-Fi 7)')
+  '14C3:6639' = @('supported-mt7927', 'MediaTek MT7927 (Wi-Fi 7)')
+  '14C3:0738' = @('supported-mt7927', 'MediaTek MT7927 (AMD RZ738)')
   '14C3:7663' = @('mtk', 'MediaTek MT7663')
   '14C3:7615' = @('mtk', 'MediaTek MT7615')
   # Qualcomm (Linux ath11k/ath12k) and Qualcomm Atheros (ath10k/ath9k).
@@ -99,15 +100,16 @@ $WifiKinds = @{
   'supported'     = @('supported by nekodrop', '')
   'supported-mtk' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
   'supported-mt7925' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek MT7925 backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
+  'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8852BE/RTL8852CE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
   'intel-be-exp'  = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop or on-demand, not yet run on a real card)', 'Joins Wi-Fi beside AirDrop or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
-  'intel-be'      = @('not supported: Intel Wi-Fi 7, no upstream driver', 'ForbiddenItlwm, which nekodrop ports, has no driver for Wi-Fi 7 cards yet.')
+  'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200 and BE201, both experimental; others need a port (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
   'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
-  'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7921 (RZ608), MT7922 (RZ616), and MT7925 (14C3:7925 / RZ717 14C3:0717) only.')
+  'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
   'qcom'          = @('not supported: Qualcomm', 'No user-mode Windows driver exists for Qualcomm Wi-Fi yet.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
   'usb'           = @('not supported: USB adapter', 'nekodrop drives PCIe cards only.')
@@ -134,6 +136,8 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     $key = $vendor + ':' + $device
     # 8086:7740 carries AX203, AX211 or a Wi-Fi 7 module; Intel's driver names it (#30).
     if ($vendor -eq '8086' -and $device -eq '7740' -and $FriendlyName -match '(?i)Wi-?Fi 7|\bBE2\d\d\b') { $kind = 'intel-be'; $chip = 'Intel Wi-Fi 7 (CNVi, 8086:7740)' }
+    # A840 on these subsystems is an AX211 (GF radio), not a BE201 (#383).
+    elseif ($id -match '^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Wi-Fi 6E, CNVi)' }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
@@ -330,6 +334,12 @@ function Hide-DeviceNames([string]$s) {
   return [regex]::Replace($s, '(\bask from ).+?( \([^()\r\n]*\):)', '$1<device>$2')
 }
 
+# Strip Apple ID session tokens and auth headers (matching AppleId.cs export redaction).
+function Hide-SecretHeaders([string]$s) {
+  if (-not $s) { return $s }
+  return [regex]::Replace($s, '(?i)((?:X-Apple-GS-Token|X-Apple-I-MD(?:-M|-RINFO)?|X-Apple-Identity-Token|Authorization|Cookie|Set-Cookie|security-code|password)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?\S+', '$1<redacted>')
+}
+
 # The receiver tries these IPv6 TCP ports in order (scripts/patch-engine.py).
 function Get-AirDropPortWarning([string[]]$ranges) {
   $ports = 8771..8779 + 18771..18779 + 28771..28779
@@ -346,6 +356,53 @@ function Get-AirDropPortWarning([string[]]$ranges) {
   $coverage = "Windows IPv6 TCP exclusions cover $($listed.Count) of $($ports.Count) AirDrop receiver ports, including $firstListed."
   if ($listed.Count -eq $ports.Count) { return "$coverage If receiving fails, check engine.log for a bind error (WinError 10013)." }
   return "$coverage The engine tries other ports if binding fails."
+}
+
+# The bring-up table's "Transmitting" row. Intel and the kernel driver log
+# "radio: tx: N submitted, N done"; the MediaTek user-mode radio (mtkradio)
+# prints its counters as "tx: N acked, M failed" at the end of its statistic
+# line instead, so its row used to say "no tx statistics yet" (#292).
+function Get-TransmitRow([string[]]$lines) {
+  $txLast = $lines | Where-Object { $_ -match 'radio: tx: \d+ submitted, \d+ done|; tx: \d+ sent, \d+ acked|mtkradio: .*; tx: \d+ acked, \d+ failed' } | Select-Object -Last 1
+  $txUnlock = $lines | Where-Object { $_ -match 'transmitting allowed here' } | Select-Object -Last 1
+  $txRow = if (-not $txLast) { '?' }
+    elseif ($txLast -match 'tx: \d+ submitted, 0 done' -and $txLast -match 'held \(passive channel\)' -and -not $txUnlock) { 'FAIL' }
+    else { 'ok' }
+  $txWhy = if ($txRow -eq 'FAIL') { 'nothing sent: the channel is passive (the firmware did not take the country) and no beacon or AWDL peer was heard on it' }
+    elseif ($txUnlock) { '`' + ($txUnlock -replace '^\S+ \S+ ', '') + '`' }
+    elseif ($txLast -match 'mtkradio:' -and $txLast -match 'mtkradio:.*?tx: (\d+) acked, (\d+) failed') { '`mtkradio: tx: ' + $Matches[1] + ' acked, ' + $Matches[2] + ' failed`' }
+    elseif ($txLast) { '`' + (($txLast -replace '^\S+ \S+ ', '') -replace '; unicast.*', '') + '`' }
+    else { 'no tx statistics yet' }
+  "| Transmitting | $txRow | $txWhy |"
+}
+
+# Detect Windows Firewall Block rules targeting nekodrop's executables (#277).
+# Clicking Cancel on a Windows Firewall prompt for python.exe leaves an explicit
+# Inbound Block rule that overrides port-based Allow rules and breaks IPv6 mDNS
+# multicast loopback.
+function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
+  if ([string]::IsNullOrWhiteSpace($program) -or [string]::IsNullOrWhiteSpace($installDir)) { return $false }
+  $expanded = [Environment]::ExpandEnvironmentVariables($program.Trim().Trim('"')).Replace('/', '\')
+  $root = [Environment]::ExpandEnvironmentVariables($installDir.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+  if ($root.Length -le 3) { return $false }
+  foreach ($rel in 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'NekoDropService.exe') {
+    if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
+function Get-FirewallBlockWarning($rules, [string]$installDir) {
+  $hits = @()
+  foreach ($r in @($rules)) {
+    if (-not $r) { continue }
+    if ("$($r.Action)" -ne 'Block') { continue }
+    if ($null -ne $r.Enabled -and "$($r.Enabled)" -notin @('True', '1')) { continue }
+    if (-not (Test-NekoDropFirewallProgram "$($r.Program)" $installDir)) { continue }
+    $leaf = Split-Path ([Environment]::ExpandEnvironmentVariables("$($r.Program)").Replace('/', '\')) -Leaf
+    $hits += "``$($r.DisplayName)`` ($($r.Direction), $($r.Profile), $leaf)"
+  }
+  if (-not $hits.Count) { return $null }
+  return "WARNING: Windows Firewall has $($hits.Count) enabled Block rule(s) for nekodrop: $($hits -join '; '). Explicit Block rules override nekodrop's Allow rules and can prevent Apple devices from discovering this PC (#277). Reinstall nekodrop or remove these Block rules."
 }
 
 if ($SelfTest) {
@@ -377,6 +434,7 @@ if ($SelfTest) {
     @('PCI\VEN_8086&DEV_2726&SUBSYS_00248086', 'intel-fw', 'Intel SnJ'),
     @('PCI\VEN_8086&DEV_272B&SUBSYS_00F48086&REV_1A\4&1', 'intel-be-exp', 'Intel BE200 (Wi-Fi 7)'),
     @('PCI\VEN_8086&DEV_A840&SUBSYS_00E48086&REV_10\3&1', 'intel-be-exp', 'Intel BE201 (Wi-Fi 7, CNVi)', 'Intel(R) Wi-Fi 7 BE201 320MHz'),
+    @('PCI\VEN_8086&DEV_A840&SUBSYS_00948086&REV_10\3&1', 'supported', 'Intel AX211 (Wi-Fi 6E, CNVi)', 'Intel(R) Wi-Fi 6E AX211 160MHz'),
     @('PCI\VEN_8086&DEV_A840&SUBSYS_00E48086&REV_10\3&1', 'intel-be211', 'Intel BE211 (Wi-Fi 7, CNVi)', 'Intel(R) Wi-Fi 7 BE211 320MHz'),
     @('PCI\VEN_8086&DEV_1234&SUBSYS_00008086\4&1', 'intel-other', 'Intel 1234 (not in nekodrop''s table)'),
     @('PCI\VEN_10EC&DEV_C852&SUBSYS_C85210EC&REV_00\4&1&0&00E8', 'supported-rtl', 'Realtek RTL8852CE'),
@@ -393,8 +451,10 @@ if ($SelfTest) {
     @('PCI\VEN_14C3&DEV_0608&SUBSYS_060814C3\4&1', 'supported-mtk', 'MediaTek MT7921 (AMD RZ608)'),
     @('PCI\VEN_14C3&DEV_7925&SUBSYS_792514C3\4&1', 'supported-mt7925', 'MediaTek MT7925'),
     @('PCI\VEN_14C3&DEV_0717&SUBSYS_071714C3\4&1', 'supported-mt7925', 'MediaTek MT7925 (AMD RZ717)'),
-    @('PCI\VEN_14C3&DEV_7927&SUBSYS_792714C3\4&1', 'mtk', 'MediaTek MT7927 (Wi-Fi 7)'),
-    @('PCI\VEN_14C3&DEV_6639&SUBSYS_59201A3B&REV_00\4&1', 'mtk', 'MediaTek MT7927 (Wi-Fi 7)'),
+    @('PCI\VEN_14C3&DEV_7927&SUBSYS_792714C3\4&1', 'supported-mt7927', 'MediaTek MT7927 (Wi-Fi 7)'),
+    @('PCI\VEN_14C3&DEV_6639&SUBSYS_59201A3B&REV_00\4&1', 'supported-mt7927', 'MediaTek MT7927 (Wi-Fi 7)'),
+    @('PCI\VEN_14C3&DEV_0738&SUBSYS_073814C3\4&1', 'supported-mt7927', 'MediaTek MT7927 (AMD RZ738)'),
+    @('PCI\VEN_14C3&DEV_7663&SUBSYS_766314C3\4&1', 'mtk', 'MediaTek MT7663'),
     @('PCI\VEN_14C3&DEV_7902&SUBSYS_790214C3\4&1', 'supported-mtk', 'MediaTek MT7902'),
     @('PCI\VEN_17CB&DEV_1103&SUBSYS_010817CB\4&1', 'qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)'),
     @('PCI\VEN_168C&DEV_003E&SUBSYS_3212144F\4&1', 'qcom', 'Qualcomm Atheros QCA6174'),
@@ -485,6 +545,30 @@ if ($SelfTest) {
     if (-not $dOld.Contains($want)) { $fail += "discovery timing (older log): missing $want" }
   }
   if (@(Get-DiscoverySummary @() @()).Count) { $fail += 'discovery timing: rows without a radio start' }
+  # The MediaTek radio prints "tx: N acked, M failed" instead of the Intel
+  # wording, so its Transmitting row used to be empty (#292).
+  $mtkTx = @(
+    '2026-12-04 19:13:09 radio: 19:13:09.775 mtkradio: rx: 7979 frames, 97 awdl, 17 addressed to us, 0 our own echoes; tx: 612 acked, 0 failed',
+    '2026-12-04 19:13:49 radio: 19:13:49.776 mtkradio: rx: 24199 frames, 403 awdl, 5544 addressed to us, 0 our own echoes; tx: 4140 acked, 396 failed'
+  )
+  $row = Get-TransmitRow $mtkTx
+  if ($row -ne '| Transmitting | ok | `mtkradio: tx: 4140 acked, 396 failed` |') { $fail += "MediaTek transmit row: $row" }
+  if ((Get-TransmitRow @('2026-11-21 10:00:20 radio: 10:00:20.000 radio: tx: 120 submitted, 118 done, 2 failed; unicast: 0 resent, 0 given up, 0 waiting, 0 dropped')) -notmatch '^\| Transmitting \| ok \|') { $fail += 'Intel transmit row must stay ok' }
+  if ((Get-TransmitRow @('2026-11-21 10:00:10 radio: 10:00:10.000 radio: tx: 0 submitted, 0 done, 0 failed; unicast: 0 resent, 0 given up, 0 waiting, 0 dropped; rate step 0 (0 up, 0 down); BA answers 0; 22 held (passive channel)')) -notmatch '^\| Transmitting \| FAIL \|') { $fail += 'passive-channel transmit row must stay FAIL' }
+  if ((Get-TransmitRow @('2026-12-04 19:00:00 radio: ready on channel 149')) -ne '| Transmitting | ? | no tx statistics yet |') { $fail += 'transmit row without counters must stay ?' }
+  # Firewall Block rules targeting nekodrop executables (#277).
+  $fwDir = 'C:\Program Files\nekodrop'
+  $fwRules = @(
+    [pscustomobject]@{ DisplayName = 'Python'; Action = 'Block'; Enabled = 'True'; Direction = 'Inbound'; Profile = 'Public'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+    [pscustomobject]@{ DisplayName = 'Python Disabled'; Action = 'Block'; Enabled = 'False'; Direction = 'Inbound'; Profile = 'Public'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+    [pscustomobject]@{ DisplayName = 'nekodrop AirDrop engine'; Action = 'Allow'; Enabled = 'True'; Direction = 'Inbound'; Profile = 'Any'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+    [pscustomobject]@{ DisplayName = 'Other Python'; Action = 'Block'; Enabled = 'True'; Direction = 'Inbound'; Profile = 'Public'; Program = 'C:\Python312\python.exe' }
+  )
+  $fwWarn = Get-FirewallBlockWarning $fwRules $fwDir
+  if (-not $fwWarn -or $fwWarn -notlike '*1 enabled Block rule*' -or $fwWarn -notlike '*Python*' -or $fwWarn -notlike '*python.exe*') {
+    $fail += "firewall block warning mismatch: $fwWarn"
+  }
+  if (Get-FirewallBlockWarning @($fwRules[1..3]) $fwDir) { $fail += 'disabled/allow/unrelated firewall rules must not trigger warning' }
   $provider = 'Microsoft-Windows-Kernel-Power'
   $baseTime = [datetime]::new(2026, 11, 21, 10, 0, 0, [DateTimeKind]::Local)
   $power = @(
@@ -538,6 +622,16 @@ if ($SelfTest) {
   foreach ($c in $deviceCases) {
     $got = Hide-DeviceNames $c[0]
     if ($got -ne $c[1]) { $fail += "device name: '$($c[0])' -> '$got'" }
+  }
+  $secretCases = @(
+    @('X-Apple-GS-Token: abc123secret', 'X-Apple-GS-Token: <redacted>'),
+    @('X-Apple-I-MD-M: mtoken== X-Apple-I-MD: dtoken==', 'X-Apple-I-MD-M: <redacted> X-Apple-I-MD: <redacted>'),
+    @('Authorization: Bearer eyJsecret.jwt.token', 'Authorization: <redacted>'),
+    @('password=mysecretpass', 'password=<redacted>')
+  )
+  foreach ($c in $secretCases) {
+    $got = Hide-SecretHeaders $c[0]
+    if ($got -ne $c[1]) { $fail += "secret header: '$($c[0])' -> '$got'" }
   }
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
   Write-Host "report.ps1 self-test: $($cases.Count) cases, ID tables, discovery timing and power transitions passed"
@@ -620,7 +714,7 @@ foreach ($line in $wlanInterfaces) {
   if ($line -match '^\s*SSID\s*:\s(.+)$') { $ssids.Add($Matches[1].Trim()) }
 }
 foreach ($line in $serviceLog) {
-  foreach ($m in [regex]::Matches($line, '(?:joining|connecting to|chosen in nekodrop|Forget|forget)\s+"([^"]+)"')) { $ssids.Add($m.Groups[1].Value) }
+  foreach ($m in [regex]::Matches($line, '(?:joining|connecting to|chosen in nekodrop|Forget|forget|the last used|reconnect to|reconnect Windows to|connected to)\s+"([^"]+)"')) { $ssids.Add($m.Groups[1].Value) }
   foreach ($m in [regex]::Matches($line, '^\S+ \S+ Wi-Fi: "([^"]+)"')) { $ssids.Add($m.Groups[1].Value) }
 }
 $ssidList = @($ssids | Where-Object { $_ -and $_.Length -ge 3 } | Sort-Object -Unique | Sort-Object Length -Descending)
@@ -644,6 +738,7 @@ function Redact([string]$s) {
   $s = [regex]::Replace($s, '\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '<email>')
   $s = Hide-UserPaths $s @($UserName, $profileName)
   $s = Hide-DeviceNames $s
+  $s = Hide-SecretHeaders $s
   if ($env:COMPUTERNAME) { $s = $s.Replace($env:COMPUTERNAME, '<pc>') }
   return $s
 }
@@ -801,15 +896,7 @@ if ($start -lt 0) {
   W "| AWDL frames heard | $(if ($awdl.Maximum -gt 0) { 'ok' } else { '?' }) | $(if ($awdl.Count) { "up to $($awdl.Maximum) AWDL action frames$(if ($mif.Count) { " ($($mif.Maximum) MIF)" }); $peers peer channel/country events" } else { 'no rx statistics yet' }) |"
   # Transmitting: on a passive 5 GHz channel the radio sends nothing until a
   # beacon (or, 0.1.10+, an AWDL peer) is heard there (#11).
-  $txLast = $attempt | Where-Object { $_ -match 'radio: tx: \d+ submitted, \d+ done|; tx: \d+ sent, \d+ acked' } | Select-Object -Last 1
-  $txUnlock = $attempt | Where-Object { $_ -match 'transmitting allowed here' } | Select-Object -Last 1
-  $txRow = if (-not $txLast) { '?' }
-    elseif ($txLast -match 'tx: \d+ submitted, 0 done' -and $txLast -match 'held \(passive channel\)' -and -not $txUnlock) { 'FAIL' }
-    else { 'ok' }
-  $txWhy = if ($txRow -eq 'FAIL') { 'nothing sent: the channel is passive (the firmware did not take the country) and no beacon or AWDL peer was heard on it' }
-    elseif ($txUnlock) { '`' + ($txUnlock -replace '^\S+ \S+ ', '') + '`' }
-    elseif ($txLast) { '`' + (($txLast -replace '^\S+ \S+ ', '') -replace '; unicast.*', '') + '`' } else { 'no tx statistics yet' }
-  W "| Transmitting | $txRow | $txWhy |"
+  W (Get-TransmitRow $attempt)
   # Experimental A-MPDU sending (0.1.15+): prefer the last active (asking/agreed)
   # snapshot over a trailing idle line so completed/fallback sends are not hidden (#4).
   $aggActive = $attempt | Where-Object { $_ -match 'radio: aggregate: (asking|agreed)|A-MPDU to \S+ agreed:' } | Select-Object -Last 1
@@ -1000,6 +1087,30 @@ if ($excludedPorts.Count) {
     W $portWarning
     W ''
   }
+}
+$fwEntries = @(Try-Get {
+  Get-NetFirewallApplicationFilter -ErrorAction Stop |
+    Where-Object { Test-NekoDropFirewallProgram $_.Program $app } |
+    ForEach-Object {
+      $prog = $_.Program
+      $_ | Get-NetFirewallRule -ErrorAction SilentlyContinue | ForEach-Object {
+        [pscustomobject]@{ DisplayName = $_.DisplayName; Action = $_.Action; Enabled = $_.Enabled; Direction = $_.Direction; Profile = $_.Profile; Program = $prog }
+      }
+    }
+} | Where-Object { $_ })
+$fwWarning = Get-FirewallBlockWarning $fwEntries $app
+if ($fwWarning) {
+  W (Redact $fwWarning)
+  W ''
+} else {
+  W 'Windows Firewall block rules for nekodrop executables: none detected.'
+  W ''
+}
+$netProfiles = @(Try-Get { Get-NetConnectionProfile -ErrorAction Stop | Where-Object { $_.InterfaceAlias -match '^(awdl0|nekodrop)$' } } | Where-Object { $_ })
+if ($netProfiles.Count) {
+  $profSummary = ($netProfiles | ForEach-Object { "$($_.InterfaceAlias): $($_.NetworkCategory)" }) -join '; '
+  W "Adapter firewall profiles: $profSummary"
+  W ''
 }
 
 W '## Sleep / wake'

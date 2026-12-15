@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+using System.IO;
+
 namespace NekoDrop;
 
 /// <summary>
@@ -15,6 +17,9 @@ public sealed record RelayEnd(string Protocol, string Key, string Name)
 
     public string Serialize() => $"{Protocol}\n{Key}\n{Name}";
 
+    public static bool Supports(string protocol) =>
+        protocol is AirDrop or Mta or LocalSend;
+
     public static RelayEnd? Parse(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return null;
@@ -23,7 +28,11 @@ public sealed record RelayEnd(string Protocol, string Key, string Name)
         return new RelayEnd(p[0], p[1], p[2].Length == 0 ? p[1] : p[2]);
     }
 
-    public static RelayEnd FromDevice(Device d) => new(d.Protocol, d.Protocol == LocalSend ? d.Id : d.Name, d.Name);
+    public static RelayEnd FromDevice(Device d)
+    {
+        var proto = d.Protocol;
+        return new(proto, proto == LocalSend ? d.Id : d.Name, d.Name);
+    }
 
     public bool Same(RelayEnd other) =>
         Protocol == other.Protocol && string.Equals(Key, other.Key, Protocol == LocalSend ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
@@ -65,6 +74,22 @@ public sealed record RelayRule(RelayEnd From, RelayEnd To)
 /// <summary>The relay rules, kept free of UI so they can be checked on their own.</summary>
 public static class Relay
 {
+    /// <summary>
+    /// The files to pass on: every received file once (history may group a still with its
+    /// video), except links. A HEIC the user has converted goes on as its JPG.
+    /// <c>Temp</c> is what a relay that keeps no local copy deletes: those files and the HEIC originals.
+    /// </summary>
+    internal static (List<string> Files, List<string> Temp) FilesToForward(
+        string folder, IEnumerable<string> names, IReadOnlyDictionary<string, string> convertedHeic)
+    {
+        var received = names.Select(name => Path.Combine(folder, name))
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Where(path => string.IsNullOrEmpty(TransferHistory.TryReadUrlFile(path)))
+                            .ToList();
+        var files = received.Select(path => convertedHeic.GetValueOrDefault(path, path)).ToList();
+        return (files, files.Union(received, StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
     /// <summary>The protocol of a request or peer id.</summary>
     public static string ProtocolOf(string id) =>
         MtaEngine.IsMtaRequest(id) || MtaEngine.IsMtaPeer(id) ? RelayEnd.Mta
@@ -90,10 +115,11 @@ public static class Relay
         return false;
     }
 
-    /// <summary>Why this rule cannot work right now ("" when it can): an end's protocol is off.</summary>
+    /// <summary>Why this rule cannot work right now ("" when it can).</summary>
     public static string Blocker(RelayRule rule, Settings s)
     {
         if (rule.From.Same(rule.To)) return L.T("relay.samePair");
+        if (rule.From.Protocol == RelayEnd.LocalSend) return L.T("relay.localSendSource");
         foreach (var end in new[] { rule.From, rule.To })
         {
             if (end.Protocol == RelayEnd.Mta && !s.MtaOn) return L.F("relay.needMta", end.Name);

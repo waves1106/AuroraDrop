@@ -26,6 +26,39 @@ public static class AuroraSelfTest
         send["state"]="sent";a.Feed(send);Check(a.Tasks["s1"].Phase==TaskPhase.Completed && sound==1,"send has no receive sound");
         var r2=E("asked","r2");a.Feed(r2);Check(a.Tasks["r1"].Phase==TaskPhase.Completed && a.Tasks["r2"].Phase==TaskPhase.IncomingRequest,"independent task identity");
         a.Answer("r2",false);Check(a.Tasks["r2"].Phase==TaskPhase.Rejected,"reject reaches terminal state");
+        int successes=0; a.Completed+=_=>successes++;
+        a.StartSend("batch","peer",["one","two"]);
+        var batch=E("send","batch");batch["state"]="sending";
+        batch["total"]=2;batch["done"]=2;a.Feed(batch);
+        Check(!a.Tasks["batch"].Terminal,"100 percent is not terminal");
+        batch["state"]="done";batch["allFilesSent"]=false;batch["sentItems"]=new JsonArray(0);a.Feed(batch);
+        a.StartSend("batch","other",["other"]);batch["allFilesSent"]=true;a.Feed(batch);
+        Check(a.Tasks["batch"].Phase==TaskPhase.Partial && successes==0,"partial survives late success");
+        var pin=E("asked","pin");pin["pin"]="0123";a.Feed(pin);a.Answer("pin",true);a.Feed(pin);
+        Check(a.Tasks["pin"].Summary.Contains("0123")&&!a.Answer("pin",true),"PIN visible and duplicate blocked");
+        foreach(var state in new[]{"declined","cancelled","failed"})
+        {
+            a.StartSend(state,"fixture",["file"]);
+            var status=E("send",state);status["state"]=state;a.Feed(status);
+            status["state"]="done";a.Feed(status);
+            Check(a.Tasks[state].Phase==(state=="declined"?TaskPhase.Rejected:state=="failed"?TaskPhase.Failed:TaskPhase.Cancelled)&&successes==0,state+" stays terminal");
+        }
+        Check(a.Tasks["batch"].Summary==L.F("send.partial",1,2),"partial reports exact count");
+        var consent=E("asked","consent");a.Feed(consent);
+        a.Feed(E("incoming","consent"));a.Feed(E("stored","consent"));
+        Check(a.Tasks["consent"].Phase==TaskPhase.IncomingRequest,"progress and stored cannot grant consent");
+        foreach(var reason in new[]{"timeout","disconnected","interrupted"})
+        {
+            a.StartSend(reason,"peer",["one"]);var msg=E("send",reason);
+            msg["state"]=reason;a.Feed(msg);msg["state"]="sent";a.Feed(msg);
+            Check(a.Tasks[reason].Phase==TaskPhase.Failed && successes==0,reason+" rejects late completion");
+        }
+        a.StartSend("retry","peer",["one"]);
+        var retry=E("send","retry");retry["state"]="sending";retry["done"]=9;a.Feed(retry);
+        retry["state"]="asking";retry["done"]=0;a.Feed(retry);
+        Check(a.Tasks["retry"].Done==9,"late asking cannot rewind transfer");
+        retry["state"]="done";a.Feed(retry);a.Feed(retry);
+        Check(successes==1,"new retry completes exactly once");
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"aurora-selftest.json"),System.Text.Json.JsonSerializer.Serialize(new{passed=checks.Count,checks,retainedFixture=dir}));
         return 0;
     }

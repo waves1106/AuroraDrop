@@ -4,3 +4,23 @@
 *.dll binary
 *.exe binary
 *.zip binary
+
+# Production source exports omit archived reviews and retired account tooling.
+/app/client/AppleId.cs export-ignore
+/app/client/AppleIdWindow.xaml export-ignore
+/app/client/AppleIdWindow.xaml.cs export-ignore
+/scripts/patch-appleid.py export-ignore
+/scripts/collect-rust-notices.py export-ignore
+/scripts/package-harmony-candidate.ps1 export-ignore
+/scripts/package-rc2.ps1 export-ignore
+/scripts/package-rc3.ps1 export-ignore
+/docs/aurora export-ignore
+/docs/harmony export-ignore
+/docs/harmony-rc2 export-ignore
+/docs/harmony-rc3 export-ignore
+/docs/upstream-alignment export-ignore
+/docs/release-v1.0.2 export-ignore
+/docs/offline-tap export-ignore
+/docs/BINARY-RELEASE-AUDIT.md export-ignore
+/docs/licenses/runtime/Rust-locked-notices.txt export-ignore
+/.github/report-fixture export-ignore

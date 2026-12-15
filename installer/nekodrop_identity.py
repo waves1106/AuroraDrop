@@ -1,8 +1,7 @@
 """nekodrop: an Apple ID identity for winawdl's AirDrop engine, for Contacts Only.
 
 The client points NEKODROP_IDENTITY at a folder that holds what a Mac uses for
-AirDrop: either WirDrop's appleid.exe wrote it after an Apple ID sign-in on this
-PC, or the client converted what airdrop-keychain-extractor took from a Mac:
+AirDrop. The public client accepts an existing identity or a Mac import:
 
     certificate.der        the Apple ID AirDrop certificate (Apple-signed)
     key.pk8.der            its private key (PKCS#8 DER)
@@ -21,8 +20,8 @@ names one of the owner's contacts or the owner's own Apple ID. The record is
 not checked against Apple's signature here (no crypto library in the bundled
 Python), so this is a filter, not proof.
 
-Without a folder (or with an incomplete one) everything stays as before:
-anonymous, visible to Everyone.
+Missing identities stay anonymous in Everyone mode. Contacts Only refuses
+requests until a complete local identity is available.
 """
 import base64
 import binascii
@@ -52,7 +51,7 @@ def _read(name):
 
 
 def record():
-    """The validation record, read fresh: appleid.exe renews it while the engine runs."""
+    """Read the current validation record after local identity changes."""
     return _read('validation_record.cms') if present() else None
 
 
@@ -154,9 +153,9 @@ def is_contact(sender_record):
 def allowed(sender_record):
     """Whether the receiver answers this sender: always for Everyone; for Contacts Only,
     the owner's own devices and the owner's contacts."""
-    if not CONTACTS_ONLY or not present():
+    if not CONTACTS_ONLY:
         return True
-    return is_contact(sender_record)
+    return present() and is_contact(sender_record)
 
 
 def receiver_extra():

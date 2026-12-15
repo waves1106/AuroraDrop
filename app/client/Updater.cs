@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
@@ -15,19 +16,31 @@ namespace NekoDrop;
 
 /// <summary>
 /// Software update from the project's GitHub releases: finds a newer
-/// nekodrop-X.Y.Z-setup.exe, downloads it, checks its SHA-256 against the
+/// AuroraDrop-vX.Y.Z-Setup-x64.exe, downloads it, checks its SHA-256 against the
 /// digest GitHub publishes for the asset, and runs it (Windows asks for
 /// administrator rights). Nothing installs without the user choosing to.
+/// When github.com cannot deliver the file, a GitHub mirror may (see
+/// DownloadSources); the digest still comes from GitHub, never from the mirror.
 /// </summary>
 public static class Updater
 {
     public static bool DerivativeBuild => true;
-    const string ReleasesApi = "https://api.github.com/repos/zheznanohana/nekodrop/releases?per_page=15";
-    const string ReleasesAtom = "https://github.com/zheznanohana/nekodrop/releases.atom";
-    const string ReleasesLatest = "https://github.com/zheznanohana/nekodrop/releases/latest";
-    const string TagUrlPrefix = "https://github.com/zheznanohana/nekodrop/releases/tag/";
-    const string DownloadUrlPrefix = "https://github.com/zheznanohana/nekodrop/releases/download/";
-    public const string ReleasesPage = "https://github.com/zheznanohana/nekodrop/releases";
+    const string ReleasesApi = "https://api.github.com/repos/waves1106/AuroraDrop/releases?per_page=15";
+    const string ReleasesAtom = "https://github.com/waves1106/AuroraDrop/releases.atom";
+    const string ReleasesLatest = "https://github.com/waves1106/AuroraDrop/releases/latest";
+    const string TagUrlPrefix = "https://github.com/waves1106/AuroraDrop/releases/tag/";
+    const string DownloadUrlPrefix = "https://github.com/waves1106/AuroraDrop/releases/download/";
+    public const string ReleasesPage = "https://github.com/waves1106/AuroraDrop/releases";
+
+    /// <summary>
+    /// The public GitHub mirrors the source picker offers, in order ("镜像源 1",
+    /// "镜像源 2"): the installer URL is appended to the prefix
+    /// ("https://gh-proxy.com/" + "https://github.com/.../AuroraDrop-v1.1.0-Setup-x64.exe").
+    /// They only carry bytes; the SHA-256 always comes from GitHub's release
+    /// metadata, so a mirror can neither substitute nor fake a build. Mirrors also
+    /// see this PC's address, and no two are equally fast or alive on a given day.
+    /// </summary>
+    public static readonly string[] Mirrors = ["https://gh-proxy.com/", "https://ghfast.top/"];
 
     public enum CheckStatus { UpToDate, Available, RateLimited, Failed }
 
@@ -133,7 +146,11 @@ public static class Updater
         catch (Exception) { }
     }
 
-    static Release? ParseReleases(string json, bool includePreview)
+    internal static string InstallerName(Version version) => $"AuroraDrop-v{version}-Setup-x64.exe";
+
+    static string InstallerUrl(string tag, Version version) => $"{DownloadUrlPrefix}{tag}/{InstallerName(version)}";
+
+    internal static Release? ParseReleases(string json, bool includePreview)
     {
         Release? best = null;
         foreach (var r in JsonNode.Parse(json)?.AsArray() ?? [])
@@ -142,18 +159,18 @@ public static class Updater
             var preview = (bool?)r["prerelease"] == true;
             if (preview && !includePreview) continue;
             var tag = (string?)r["tag_name"] ?? "";
-            if (!Version.TryParse(tag.TrimStart('v'), out var v) || v <= Current) continue;
+            if (!Version.TryParse(tag.TrimStart('v'), out var v) || v <= Current || tag != $"v{v}") continue;
             foreach (var a in r["assets"]?.AsArray() ?? [])
             {
                 var name = (string?)a?["name"] ?? "";
                 var digest = (string?)a?["digest"] ?? "";
-                if (!name.StartsWith("nekodrop-", StringComparison.Ordinal) || !name.EndsWith("-setup.exe", StringComparison.Ordinal)) continue;
+                if (name != InstallerName(v)) continue;
                 // An installer without a published digest is never run.
-                if (!digest.StartsWith("sha256:", StringComparison.Ordinal)) continue;
+                if (!Regex.IsMatch(digest, @"\Asha256:[0-9a-fA-F]{64}\z")) continue;
                 var url = (string?)a?["browser_download_url"] ?? "";
-                if (!url.StartsWith("https://github.com/zheznanohana/nekodrop/releases/download/", StringComparison.Ordinal)) continue;
+                if (url != InstallerUrl(tag, v)) continue;
                 if (best is null || v > best.Version)
-                    best = new Release(v, tag, url, digest["sha256:".Length..].ToLowerInvariant(), preview, (string?)r["html_url"] ?? "");
+                    best = new Release(v, tag, url, digest["sha256:".Length..].ToLowerInvariant(), preview, TagUrlPrefix + tag);
             }
         }
         return best;
@@ -162,8 +179,8 @@ public static class Updater
     /// <summary>
     /// Browser-style HTTPS fallback on github.com when api.github.com is rate-limited
     /// or unreachable (#4, #62). Resolves the latest release via /releases/latest (Stable)
-    /// or releases.atom (including previews) and parses the published 64-hex SHA-256 from
-    /// the release page; never auto-installs without a valid published SHA-256.
+    /// or releases.atom (including previews) and matches the published SHA-256 to
+    /// the exact Windows x64 installer in the asset list.
     /// </summary>
     static async Task<(bool Reached, Release? Release, string? Tag, string? Url)> FindNewerFromWeb(
         HttpClient http, bool includePreview, CancellationToken ct)
@@ -208,7 +225,17 @@ public static class Updater
             pageUrl = atomUrl;
         }
 
-        if (tag is null || pageUrl is null || !Version.TryParse(tag.TrimStart('v'), out var ver) || ver <= Current)
+        // A release note can make the atom feed ill-formed XML (control characters,
+        // #291 follow-up). The releases page lists the same tags, previews included.
+        if (tag is null && includePreview)
+        {
+            var (pageOk, pageTag, pageUrl2) = await FindNewerFromPageList(http, ct);
+            reached |= pageOk;
+            tag = pageTag;
+            pageUrl = pageUrl2;
+        }
+
+        if (tag is null || pageUrl is null || !Version.TryParse(tag.TrimStart('v'), out var ver) || ver <= Current || tag != $"v{ver}")
             return (reached, null, null, null);
 
         try
@@ -224,11 +251,12 @@ public static class Updater
             {
                 var isPreview = html.Contains(">Pre-release<", StringComparison.OrdinalIgnoreCase);
                 if (isPreview && !includePreview) return (true, null, null, null);
-                var m = Regex.Match(html, @"SHA-256:\s*(?:<code[^>]*>)?([0-9a-fA-F]{64})", RegexOptions.IgnoreCase);
-                if (m.Success)
+                // A release also contains runtime and source ZIPs. Never take a
+                // digest from free-form release notes or an adjacent asset.
+                var sha = await FindExpandedAssetDigest(http, tag, ver, ct);
+                if (sha is not null)
                 {
-                    var sha = m.Groups[1].Value.ToLowerInvariant();
-                    var dlUrl = $"{DownloadUrlPrefix}{tag}/nekodrop-{ver}-setup.exe";
+                    var dlUrl = InstallerUrl(tag, ver);
                     return (true, new Release(ver, tag, dlUrl, sha, isPreview, pageUrl), tag, pageUrl);
                 }
             }
@@ -236,6 +264,39 @@ public static class Updater
         catch (Exception) { }
 
         return (reached, null, tag, pageUrl);
+    }
+
+    /// <summary>
+    /// Reads the digest GitHub prints in the release's asset list. The release page
+    /// only lazy-loads that list from /releases/expanded_assets/&lt;tag&gt;, a github.com
+    /// fragment outside the 60/hr api.github.com quota — so a rate-limited check can
+    /// still verify a download (#274).
+    /// </summary>
+    static async Task<string?> FindExpandedAssetDigest(HttpClient http, string tag, Version version, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{ReleasesPage}/expanded_assets/{tag}");
+            req.Headers.Accept.ParseAdd("text/html");
+            using var resp = await http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            return DigestFromExpandedAssets(await resp.Content.ReadAsStringAsync(ct), version);
+        }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>The setup asset's sha256 in an expanded-assets fragment, or null.</summary>
+    internal static string? DigestFromExpandedAssets(string html, Version version)
+    {
+        var path = new Uri(InstallerUrl($"v{version}", version)).AbsolutePath;
+        var link = "href=\"(?:https://github\\.com)?" + Regex.Escape(path) + "\"";
+        foreach (Match row in Regex.Matches(html, @"<li[\s\S]*?</li>", RegexOptions.IgnoreCase))
+        {
+            if (!Regex.IsMatch(row.Value, link)) continue;
+            var sha = Regex.Match(row.Value, @"sha256:([0-9a-fA-F]{64})(?![0-9a-fA-F])", RegexOptions.IgnoreCase);
+            if (sha.Success) return sha.Groups[1].Value.ToLowerInvariant();
+        }
+        return null;
     }
 
     static async Task<(bool Reached, string? Tag, string? Url)> FindNewerFromAtom(HttpClient http, CancellationToken ct)
@@ -247,38 +308,86 @@ public static class Updater
             using var resp = await http.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return (false, null, null);
             var xml = await resp.Content.ReadAsStringAsync(ct);
-            var doc = XDocument.Parse(xml);
-            XNamespace atom = "http://www.w3.org/2005/Atom";
-            Version? bestVer = null;
-            string? bestTag = null, bestUrl = null;
-            foreach (var entry in doc.Descendants(atom + "entry"))
-            {
-                var href = entry.Element(atom + "link")?.Attribute("href")?.Value ?? "";
-                if (!href.StartsWith(TagUrlPrefix, StringComparison.Ordinal)) continue;
-                var tag = href[TagUrlPrefix.Length..].Split('?', '#')[0];
-                if (!Version.TryParse(tag.TrimStart('v'), out var v) || v <= Current) continue;
-                if (bestVer is null || v > bestVer)
-                {
-                    bestVer = v;
-                    bestTag = tag;
-                    bestUrl = href;
-                }
-            }
-            return (true, bestTag, bestUrl);
+            var (_, tag, url) = BestTagFromAtom(xml);
+            return (true, tag, url);
         }
         catch (Exception) { return (false, null, null); }
     }
 
-    /// <summary>This build's version (0.1.16 of "0.1.16+commit").</summary>
-    public static Version Current
+    /// <summary>
+    /// The newest tag above this build in an atom feed. The feed is not always
+    /// well-formed XML: a release note with a raw control character (0x0C, a form
+    /// feed pasted from a document) makes XDocument.Parse throw and used to kill
+    /// preview update checks, so XML 1.0 forbids those characters and they are
+    /// dropped before parsing (#291 follow-up).
+    /// </summary>
+    internal static (Version? Version, string? Tag, string? Url) BestTagFromAtom(string xml)
     {
-        get
+        var doc = XDocument.Parse(StripInvalidXmlChars(xml));
+        XNamespace atom = "http://www.w3.org/2005/Atom";
+        Version? bestVer = null;
+        string? bestTag = null, bestUrl = null;
+        foreach (var entry in doc.Descendants(atom + "entry"))
         {
-            var info = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            var text = (info ?? "0.0.0").Split('+')[0];
-            return Version.TryParse(text, out var v) ? v : new Version(0, 0, 0);
+            var href = entry.Element(atom + "link")?.Attribute("href")?.Value ?? "";
+            if (!href.StartsWith(TagUrlPrefix, StringComparison.Ordinal)) continue;
+            var tag = href[TagUrlPrefix.Length..].Split('?', '#')[0];
+            if (!Version.TryParse(tag.TrimStart('v'), out var v) || v <= Current) continue;
+            if (bestVer is null || v > bestVer)
+            {
+                bestVer = v;
+                bestTag = tag;
+                bestUrl = href;
+            }
         }
+        return (bestVer, bestTag, bestUrl);
     }
+
+    /// <summary>Removes characters XML 1.0 does not allow anywhere in a document.</summary>
+    internal static string StripInvalidXmlChars(string text) =>
+        Regex.Replace(text, "[\u0000-\u0008\u000B\u000C\u000E-\u001F]", "");
+
+    /// <summary>Last resort for previews: list the tags on the releases page itself.</summary>
+    static async Task<(bool Reached, string? Tag, string? Url)> FindNewerFromPageList(HttpClient http, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, ReleasesPage);
+            req.Headers.Accept.ParseAdd("text/html");
+            using var resp = await http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return (false, null, null);
+            var (_, tag, url) = BestTagFromPage(await resp.Content.ReadAsStringAsync(ct));
+            return (true, tag, url);
+        }
+        catch (Exception) { return (false, null, null); }
+    }
+
+    /// <summary>The newest release tag above this build linked on the releases page.</summary>
+    internal static (Version? Version, string? Tag, string? Url) BestTagFromPage(string html)
+    {
+        Version? bestVer = null;
+        string? bestTag = null, bestUrl = null;
+        foreach (Match m in Regex.Matches(html, "/waves1106/AuroraDrop/releases/tag/([^\"'?#<>]+)"))
+        {
+            var candidate = m.Groups[1].Value;
+            if (!Version.TryParse(candidate.TrimStart('v'), out var v) || v <= Current) continue;
+            if (bestVer is null || v > bestVer)
+            {
+                bestVer = v;
+                bestTag = candidate;
+                bestUrl = TagUrlPrefix + candidate;
+            }
+        }
+        return (bestVer, bestTag, bestUrl);
+    }
+
+    /// <summary>This build's version as released ("2.7.5-beta-1" of "2.7.5-beta-1+commit"): its tag without the v.</summary>
+    public static string CurrentText =>
+        (Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0").Split('+')[0];
+
+    /// <summary>This build's version (0.1.16 of "0.1.16+commit", 2.7.5 of "2.7.5-beta-1"). A test build
+    /// is not offered releases up to its own number, and tags with a suffix are never offered.</summary>
+    public static Version Current => Version.TryParse(CurrentText.Split('-')[0], out var v) ? v : new Version(0, 0, 0);
 
     /// <summary>
     /// Checks GitHub releases with ETag caching (304 responses do not consume the
@@ -287,7 +396,7 @@ public static class Updater
     /// </summary>
     public static async Task<CheckResult> Check(bool includePreview)
     {
-        if (DerivativeBuild) return new CheckResult(CheckStatus.Failed, Detail: "AuroraDrop 开发版本尚无独立更新源。上游版本仅供参考，请勿用原版安装器覆盖。");
+        if (DerivativeBuild) return new CheckResult(CheckStatus.Failed, Detail: "AuroraDrop v1.1.0 仅发布源码，自动更新已停用。");
         var (cachedEtag, cachedJson) = ReadCache();
         using var http = MakeClient(TimeSpan.FromSeconds(20));
         bool rateLimited = false;
@@ -358,72 +467,167 @@ public static class Updater
     public static async Task<Release?> FindNewer(bool includePreview) => (await Check(includePreview)).Release;
 
     /// <summary>Downloads, verifies and starts the installer. Returns "" or why not.</summary>
-    public static async Task<string> Install(Release r, IProgress<DownloadProgress>? progress = null, bool deleteAfterInstall = true, bool showWindow = true)
+    /// <param name="source">"auto", "github" or a mirror prefix; see DownloadSources.</param>
+    public static async Task<string> Install(Release r, IProgress<DownloadProgress>? progress = null, bool deleteAfterInstall = true, bool showWindow = true, string source = "auto")
     {
-        if (DerivativeBuild) return "AuroraDrop：已阻止上游安装器覆盖衍生版本，请使用经过核验的手动更新。";
+        if (DerivativeBuild) return "AuroraDrop v1.1.0 仅发布源码，无法安装更新。";
         var dir = Path.Combine(Path.GetTempPath(), "nekodrop-update");
         Directory.CreateDirectory(dir);
-        var path = Path.Combine(dir, $"nekodrop-{r.Version}-setup.exe");
+        var path = Path.Combine(dir, InstallerName(r.Version));
         using var http = MakeClient(TimeSpan.FromMinutes(10));
-        using (var resp = await http.GetAsync(r.Url, HttpCompletionOption.ResponseHeadersRead))
+        var errors = new List<string>();
+        foreach (var attempt in DownloadSources(r.Url, source))
         {
-            resp.EnsureSuccessStatusCode();
-            var total = resp.Content.Headers.ContentLength ?? 0;
-            await using var src = await resp.Content.ReadAsStreamAsync();
-            await using var dst = File.Create(path);
-            var buf = new byte[1 << 16];
-            long done = 0;
-            int finished = 0;
-            int n;
-            var clock = Stopwatch.StartNew();
-            long lastDone = 0;
-            long lastMs = 0;
-            void Report()
-            {
-                if (Volatile.Read(ref finished) != 0) return;
-                var now = clock.ElapsedMilliseconds;
-                var elapsed = now - lastMs;
-                if (elapsed < 1) return;
-                var curDone = Volatile.Read(ref done);
-                var bps = Math.Max(0, (curDone - lastDone) * 1000 / elapsed);
-                if (total > 0) progress?.Report(new((int)Math.Min(100, curDone * 100 / total), bps));
-                lastDone = curDone;
-                lastMs = now;
-            }
-            System.Threading.Timer? timer = null;
-            if (progress is not null)
-                timer = new System.Threading.Timer(_ => { try { Report(); } catch (Exception) { } }, null, 500, 500);
             try
             {
-                while ((n = await src.ReadAsync(buf)) > 0)
-                {
-                    await dst.WriteAsync(buf.AsMemory(0, n));
-                    Interlocked.Add(ref done, n);
-                }
+                await Fetch(http, attempt, path, progress);
             }
-            finally
+            catch (Exception e)
             {
-                Interlocked.Exchange(ref finished, 1);
-                timer?.Dispose();
+                TryDelete(path);
+                errors.Add($"{Host(attempt)}: {e.Message}");
+                continue;
             }
-            if (progress is not null && total > 0)
+            string hash;
+            await using (var f = File.OpenRead(path))
+                hash = Convert.ToHexString(await SHA256.HashDataAsync(f)).ToLowerInvariant();
+            if (hash != r.Sha256)
             {
-                var finalDone = Volatile.Read(ref done);
-                var avg = clock.ElapsedMilliseconds > 0 ? finalDone * 1000 / clock.ElapsedMilliseconds : 0;
-                progress.Report(new(100, avg));
+                TryDelete(path);
+                errors.Add($"{Host(attempt)}: the download does not match the published SHA-256");
+                continue;
             }
+            // The installer closes this app itself (CloseApplications) and starts it again afterwards.
+            StartInstaller(path, deleteAfterInstall, showWindow);
+            return "";
         }
-        string hash;
-        await using (var f = File.OpenRead(path))
-            hash = Convert.ToHexString(await SHA256.HashDataAsync(f)).ToLowerInvariant();
-        if (hash != r.Sha256)
+        return errors.Count == 0 ? "the download failed" : string.Join("; ", errors);
+    }
+
+    /// <summary>
+    /// The installer URLs for the chosen source: "auto" (or a value an older
+    /// version wrote) tries github.com and then every mirror; "github" keeps to
+    /// github.com; a mirror prefix keeps to that mirror. Mirrors only serve bytes:
+    /// the digest compared above still came from GitHub's release metadata.
+    /// </summary>
+    public static IReadOnlyList<string> DownloadSources(string url, string source)
+    {
+        var list = new List<string>();
+        if (source == "github")
         {
-            File.Delete(path);
-            return "the download does not match the published SHA-256";
+            list.Add(url);
+            return list;
         }
-        // The installer closes this app itself (CloseApplications) and starts it again afterwards.
-        StartInstaller(path, deleteAfterInstall, showWindow);
-        return "";
+        if (source is not ("" or "auto") && IsMirrorPrefix(source))
+        {
+            AddMirror(list, source, url);
+            return list;
+        }
+        list.Add(url);
+        foreach (var mirror in Mirrors) AddMirror(list, mirror, url);
+        return list;
+    }
+
+    /// <summary>Joins a mirror prefix and the installer URL once; duplicates are kept out.</summary>
+    static void AddMirror(List<string> list, string prefix, string url)
+    {
+        var candidate = prefix.Trim().TrimEnd('/') + "/" + url;
+        if (!list.Contains(candidate, StringComparer.OrdinalIgnoreCase)) list.Add(candidate);
+    }
+
+    static bool IsMirrorPrefix(string? prefix)
+    {
+        var text = prefix?.Trim();
+        if (string.IsNullOrEmpty(text) || text.Contains(' ', StringComparison.Ordinal)) return false;
+        return Uri.TryCreate(text, UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps
+            && !string.IsNullOrEmpty(uri.Host)
+            && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment);
+    }
+
+    /// <summary>The host an attempt went to ("github.com", "gh-proxy.com"), for the error text.</summary>
+    static string Host(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
+
+    static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch (Exception) { }
+    }
+
+    /// <summary>Headers only: a host that never answers is a failure, not a wait.</summary>
+    static async Task<HttpResponseMessage> GetHeaders(HttpClient http, string url, CancellationTokenSource cts)
+    {
+        try
+        {
+            return await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            throw new IOException("no answer within 30 s");
+        }
+    }
+
+    /// <summary>One attempt: headers within 30 s, then the body at the network's pace.</summary>
+    static async Task Fetch(HttpClient http, string url, string path, IProgress<DownloadProgress>? progress)
+    {
+        using var headers = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var resp = await GetHeaders(http, url, headers);
+        resp.EnsureSuccessStatusCode();
+        var total = resp.Content.Headers.ContentLength ?? 0;
+        await using var src = await resp.Content.ReadAsStreamAsync();
+        await using var dst = File.Create(path);
+        using var stall = new CancellationTokenSource();
+        var buf = new byte[1 << 16];
+        long done = 0;
+        int finished = 0;
+        var clock = Stopwatch.StartNew();
+        long lastDone = 0;
+        long lastMs = 0;
+        void Report()
+        {
+            if (Volatile.Read(ref finished) != 0) return;
+            var now = clock.ElapsedMilliseconds;
+            var elapsed = now - lastMs;
+            if (elapsed < 1) return;
+            var curDone = Volatile.Read(ref done);
+            var bps = Math.Max(0, (curDone - lastDone) * 1000 / elapsed);
+            if (total > 0) progress?.Report(new((int)Math.Min(100, curDone * 100 / total), bps));
+            lastDone = curDone;
+            lastMs = now;
+        }
+        System.Threading.Timer? timer = null;
+        if (progress is not null)
+            timer = new System.Threading.Timer(_ => { try { Report(); } catch (Exception) { } }, null, 500, 500);
+        try
+        {
+            while (true)
+            {
+                stall.CancelAfter(TimeSpan.FromSeconds(45));
+                int n;
+                try
+                {
+                    n = await src.ReadAsync(buf, stall.Token);
+                }
+                catch (OperationCanceledException) when (stall.IsCancellationRequested)
+                {
+                    throw new IOException("the download stalled (no data for 45 s)");
+                }
+                if (n == 0) break;
+                await dst.WriteAsync(buf.AsMemory(0, n));
+                Interlocked.Add(ref done, n);
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref finished, 1);
+            timer?.Dispose();
+        }
+        if (progress is not null && total > 0)
+        {
+            var finalDone = Volatile.Read(ref done);
+            var avg = clock.ElapsedMilliseconds > 0 ? finalDone * 1000 / clock.ElapsedMilliseconds : 0;
+            progress.Report(new(100, avg));
+        }
     }
 
     /// <summary>

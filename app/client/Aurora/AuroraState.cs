@@ -6,10 +6,11 @@ using System.Text.Json.Nodes;
 
 namespace NekoDrop.Aurora;
 
-public enum TaskPhase { Idle, IncomingRequest, AwaitingAcceptance, Preparing, Transferring, Completed, Rejected, Cancelled, Failed }
+public enum TaskPhase { Idle, IncomingRequest, AwaitingAcceptance, Preparing, Transferring, Completed, Partial, Rejected, Cancelled, Failed }
 public enum UiPhase { Hidden, ReceiveEntering, ReceiveRequest, ReceiveProgress, ReceiveCompleted, SendOrb, SendFileSelection, SendReady, SendWaiting, SendExpanding, SendCompleted, Dismissing }
 public sealed class AuroraOptions
 {
+    [System.Text.Json.Serialization.JsonExtensionData] public Dictionary<string, JsonElement>? ExtraFields { get; set; }
     public int SchemaVersion { get; set; }=6;
     public SymphonyOptions Symphony { get; set; }=new();
     public SpectralOptions Spectral { get; set; } = new();
@@ -74,6 +75,7 @@ public sealed class AuroraTask
     public bool Receive { get; init; }
     public string Peer { get; set; } = "";
     public string Summary { get; set; } = "";
+    public int FileCount { get; init; }
     public string Folder { get; set; } = "";
     public string Error { get; set; } = "";
     public TaskPhase Phase { get; set; }
@@ -89,7 +91,7 @@ public sealed class AuroraTask
     public double? Rate { get; set; }
     public long LastTick { get; set; } = Stopwatch.GetTimestamp();
     public double LastBytes { get; set; }
-    public bool Terminal => Phase is TaskPhase.Completed or TaskPhase.Rejected or TaskPhase.Cancelled or TaskPhase.Failed;
+    public bool Terminal => Phase is TaskPhase.Completed or TaskPhase.Partial or TaskPhase.Rejected or TaskPhase.Cancelled or TaskPhase.Failed;
     public void Sample(double done, double total)
     {
         var now = Stopwatch.GetTimestamp();
@@ -104,8 +106,8 @@ public sealed class AuroraTask
         Done = done; Total = total;
     }
     public string Detail => Phase == TaskPhase.Transferring
-        ? $"{Size(Done)} / {(Total > 0 ? Size(Total) : "大小未知")}  ·  {(Rate is > 0 ? Size(Rate.Value) + "/s" : "测速中")}  ·  {(Rate is > 0 && Total >= Done ? TimeSpan.FromSeconds(Math.Min(864000, (Total-Done)/Rate.Value)).ToString(@"hh\:mm\:ss") : "剩余时间未知")}" : Phase switch
-        { TaskPhase.IncomingRequest => "请求接收文件", TaskPhase.AwaitingAcceptance => "等待对方接受", TaskPhase.Completed => "已完成 · " + Folder, TaskPhase.Preparing => "正在准备", TaskPhase.Rejected => Receive ? "已拒绝" : "对方已拒绝", TaskPhase.Cancelled => "已取消", TaskPhase.Failed => "传输失败 · " + Error, _ => "" };
+        ? $"{Size(Done)} / {(Total > 0 ? Size(Total) : (L.Code=="en"?"Unknown size":"大小未知"))}  ·  {(Rate is > 0 ? Size(Rate.Value) + "/s" : (L.Code=="en"?"Measuring":"测速中"))}  ·  {(Rate is > 0 && Total >= Done ? TimeSpan.FromSeconds(Math.Min(864000, (Total-Done)/Rate.Value)).ToString(@"hh\:mm\:ss") : (L.Code=="en"?"ETA unavailable":"剩余时间未知"))}" : Phase switch
+        { TaskPhase.IncomingRequest => (L.Code=="en"?"Incoming files":"请求接收文件"), TaskPhase.AwaitingAcceptance => (L.Code=="en"?"Waiting for approval":"等待对方接受"), TaskPhase.Partial => L.T("send.partialTitle"), TaskPhase.Completed => (L.Code=="en"?"Completed · ":"已完成 · ") + Folder, TaskPhase.Preparing => (L.Code=="en"?"Preparing":"正在准备"), TaskPhase.Rejected => Receive ? (L.Code=="en"?"Declined":"已拒绝") : (L.Code=="en"?"Declined by recipient":"对方已拒绝"), TaskPhase.Cancelled => (L.Code=="en"?"Cancelled":"已取消"), TaskPhase.Failed => (L.Code=="en"?"Transfer failed · ":"传输失败 · ") + Error, _ => "" };
     public static string Size(double n) => n >= 1073741824 ? $"{n/1073741824:0.0} GiB" : n >= 1048576 ? $"{n/1048576:0.0} MiB" : n >= 1024 ? $"{n/1024:0.0} KiB" : $"{n:0} B";
 }
 /// <summary>Only real engine events enter here in production. UI visibility has no engine side effects.</summary>
@@ -122,7 +124,9 @@ public sealed class AuroraCoreAdapter
     static double N(JsonObject o, string k) => double.TryParse(o[k]?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) ? Math.Max(0,n) : 0;
     public void StartSend(string id, string peer, IEnumerable<string> files)
     {
-        var t = new AuroraTask { Sequence=++_sequence, Id=id, Peer=peer, Receive=false, Summary=string.Join(" · ", files.Select(Path.GetFileName)), Phase=TaskPhase.AwaitingAcceptance };
+        if (id.Length == 0 || Tasks.ContainsKey(id)) return;
+        var names = files.Select(Path.GetFileName).ToArray();
+        var t = new AuroraTask { Sequence=++_sequence, Id=id, Peer=peer, Receive=false, FileCount=names.Length, Summary=string.Join(" · ", names), Phase=TaskPhase.AwaitingAcceptance };
         PruneCompleted();Tasks[id] = t; Changed?.Invoke(t);
     }
     public bool Answer(string id, bool accept)
@@ -139,16 +143,22 @@ public sealed class AuroraCoreAdapter
             if (ev == "send") return;
             t=new AuroraTask { Sequence=++_sequence, Id=id, Receive=true }; Tasks.Add(id,t);
         }
-        if (t.Terminal) return;
+        if (t.Terminal || t.Receive == (ev == "send")) return;
+        if (t.Phase == TaskPhase.IncomingRequest && ev is "incoming" or "stored") return;
+        if (ev == "send" && t.Phase == TaskPhase.Transferring && S(o,"state") == "asking") return;
         switch(ev)
         {
             case "asked":
+                if (t.RequestSeen || t.Phase == TaskPhase.Transferring) return;
                 t.RequestSeen=true;
                 t.Peer=S(o,"sender");
-                t.Summary=o["files"] is JsonArray files ? string.Join(" · ",files.Select(f=>f is JsonObject fo ? (string?)fo["name"] ?? "文件" : f?.ToString())) : "文件信息未提供";
+                t.Summary=o["files"] is JsonArray files ? string.Join(" · ",files.Select(f=>f is JsonObject fo ? (string?)fo["name"] ?? (L.Code=="en"?"File":"文件") : f?.ToString())) : (L.Code=="en"?"File details unavailable":"文件信息未提供");
+                if (o["pin"]?.ToString() is { Length: 4 } pin && pin.All(char.IsAsciiDigit))
+                    t.Summary = L.F("qs.pin", pin) + " · " + t.Summary;
+                t.Answered=autoAccepted;
                 if(!t.ArrivalSignalled)t.Phase=autoAccepted ? TaskPhase.Preparing : TaskPhase.IncomingRequest; break;
             case "incoming": t.Phase=TaskPhase.Transferring; t.Sample(N(o,"done"),N(o,"total")); break;
-            case "lost": t.Error=S(o,"reason");t.Phase=t.Error=="cancelled" ? TaskPhase.Cancelled : TaskPhase.Failed; break;
+            case "lost": t.Error=S(o,"reason");t.Phase=t.Error switch { "cancelled"=>TaskPhase.Cancelled, "declined" or "rejected"=>TaskPhase.Rejected, _=>TaskPhase.Failed }; break;
             case "stored":
                 // The engine emits stored only after extraction/storage. Also require local files to exist.
                 t.Folder=S(o,"folder");
@@ -162,11 +172,18 @@ public sealed class AuroraCoreAdapter
                     return path.StartsWith(root,StringComparison.OrdinalIgnoreCase) && (File.Exists(path)||Directory.Exists(path));
                 });
                 t.Phase=safe ? TaskPhase.Completed : TaskPhase.Failed;
-                if(!safe)t.Error="引擎报告保存完成，但未能核实全部本地文件";
+                if(!safe)t.Error=(L.Code=="en"?"Unable to verify saved files":"引擎报告保存完成，但未能核实全部本地文件");
                 if (safe) Received?.Invoke(t); break;
             case "send":
                 t.Error=S(o,"reason");
-                t.Phase=S(o,"state") switch { "asking"=>TaskPhase.AwaitingAcceptance, "sending" or "finishing"=>TaskPhase.Transferring, "sent" or "done"=>TaskPhase.Completed, "declined"=>TaskPhase.Rejected, "cancelled"=>TaskPhase.Cancelled, "failed"=>S(o,"reason")=="cancelled" ? TaskPhase.Cancelled : TaskPhase.Failed, _=>t.Phase };
+                t.Phase=S(o,"state") switch { "asking" when t.Phase != TaskPhase.Transferring=>TaskPhase.AwaitingAcceptance, "sending" or "finishing"=>TaskPhase.Transferring, "sent" or "done" when (bool?)o["allFilesSent"] == false=>TaskPhase.Partial, "sent" or "done"=>TaskPhase.Completed, "declined" or "rejected"=>TaskPhase.Rejected, "cancelled"=>TaskPhase.Cancelled, "failed"=>S(o,"reason")=="cancelled" ? TaskPhase.Cancelled : TaskPhase.Failed, "timeout" or "disconnected" or "interrupted"=>TaskPhase.Failed, _=>t.Phase };
+                if (t.Phase == TaskPhase.Partial)
+                {
+                    var count = (o["sentItems"] as JsonArray ?? new JsonArray()).OfType<JsonValue>()
+                        .Select(v => v.TryGetValue<int>(out var n) ? n : -1)
+                        .Where(n => n >= 0 && n < t.FileCount).Distinct().Count();
+                    t.Summary = L.F("send.partial",count,t.FileCount);
+                }
                 t.Sample(o["done"] is null ? N(o,"sent") : N(o,"done"),N(o,"total")); break;
         }
         if(t.Phase==TaskPhase.Completed)t.CompletedAt=SymphonyTimeline.Now;

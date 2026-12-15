@@ -1,5 +1,5 @@
-﻿# Installs nekodrop from the staged folder it sits in. Changes, in order:
-#   1. copies the files to %ProgramFiles%\nekodrop
+﻿# Historical installer logic, blocked in this source release. Changes, in order:
+#   1. copies the files to %ProgramFiles%\AuroraDrop
 #   2. makes a code-signing certificate on this PC, trusts it, signs the
 #      register-proxy driver with it and deletes its private key (nothing else
 #      can ever be signed with what this PC now trusts); adds the driver to the
@@ -17,8 +17,9 @@
 # is checked while the script is parsed, before param(), so -SelfTest could not
 # run on a build machine without them. The same check is made below instead,
 # before anything is written.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [switch]$PreflightOnly, [switch]$AllowServiceSwitch, [switch]$InnoBootstrap, [switch]$AllowTapRepair)
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\AuroraDrop", [switch]$SelfTest, [switch]$PreflightOnly, [switch]$AllowServiceSwitch, [switch]$InnoBootstrap, [switch]$AllowTapRepair, [switch]$AllowLocalSigning, [string]$Modules = "auto")
 $ErrorActionPreference = 'Stop'
+if (-not $SelfTest) { throw 'AuroraDrop 1.1.0 is a source release. Windows installation and binary distribution are disabled.' }
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
 # Microsoft.PowerShell.Security then loads a second time ("AuditToString is
@@ -82,8 +83,9 @@ $WifiChips = @{
   '14C3:0616' = @('supported-mtk', 'MediaTek MT7922 (AMD RZ616)')
   '14C3:7925' = @('supported-mt7925', 'MediaTek MT7925')
   '14C3:0717' = @('supported-mt7925', 'MediaTek MT7925 (AMD RZ717)')
-  '14C3:7927' = @('mtk', 'MediaTek MT7927 (Wi-Fi 7)')
-  '14C3:6639' = @('mtk', 'MediaTek MT7927 (Wi-Fi 7)')
+  '14C3:7927' = @('supported-mt7927', 'MediaTek MT7927 (Wi-Fi 7)')
+  '14C3:6639' = @('supported-mt7927', 'MediaTek MT7927 (Wi-Fi 7)')
+  '14C3:0738' = @('supported-mt7927', 'MediaTek MT7927 (AMD RZ738)')
   '14C3:7663' = @('mtk', 'MediaTek MT7663')
   '14C3:7615' = @('mtk', 'MediaTek MT7615')
   # Qualcomm (Linux ath11k/ath12k) and Qualcomm Atheros (ath10k/ath9k).
@@ -110,15 +112,16 @@ $WifiKinds = @{
   'supported'     = @('supported by nekodrop', '')
   'supported-mtk' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
   'supported-mt7925' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek MT7925 backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
+  'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8852BE/RTL8852CE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
   'intel-be-exp'  = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop or on-demand, not yet run on a real card)', 'Joins Wi-Fi beside AirDrop or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
-  'intel-be'      = @('not supported: Intel Wi-Fi 7, no upstream driver', 'ForbiddenItlwm, which nekodrop ports, has no driver for Wi-Fi 7 cards yet.')
+  'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200 and BE201, both experimental; others need a port (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
   'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
-  'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7921 (RZ608), MT7922 (RZ616), and MT7925 (14C3:7925 / RZ717 14C3:0717) only.')
+  'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
   'qcom'          = @('not supported: Qualcomm', 'No user-mode Windows driver exists for Qualcomm Wi-Fi yet.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
   'usb'           = @('not supported: USB adapter', 'nekodrop drives PCIe cards only.')
@@ -145,6 +148,8 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     $key = $vendor + ':' + $device
     # 8086:7740 carries AX203, AX211 or a Wi-Fi 7 module; Intel's driver names it (#30).
     if ($vendor -eq '8086' -and $device -eq '7740' -and $FriendlyName -match '(?i)Wi-?Fi 7|\bBE2\d\d\b') { $kind = 'intel-be'; $chip = 'Intel Wi-Fi 7 (CNVi, 8086:7740)' }
+    # A840 on these subsystems is an AX211 (GF radio), not a BE201 (#383).
+    elseif ($id -match '^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Wi-Fi 6E, CNVi)' }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
@@ -173,7 +178,7 @@ function Test-KnownWifiId([string]$InstanceId) {
 # ------------------------------------------------------ the refusal message
 # The supported-card check: exact Intel, Realtek and MediaTek IDs, with a 4-hex boundary so a
 # 5-digit device ID (e.g. DEV_43F01 or DEV_C8520) can never match.
-$SupportedCardPattern = '^PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717))(?=&|\\|$)'
+$SupportedCardPattern = '^PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))(?=&|\\|$)'
 # 8086:7740 is the Arrow Lake CNVi slot. Which radio module sits on it (AX203
 # HR, AX211 GF, BE201/BE211 Wi-Fi 7) the radio only reads at bring-up, so the
 # card failed there with "unsupported card: Bz with RF type ..." (#30). Intel's
@@ -191,7 +196,7 @@ function Test-SupportedWifiCard($dev) {
           -not (Test-UnportedBe211 $dev.InstanceId $dev.FriendlyName))
 }
 $Be211UnsupportedMessage = 'This PC has an Intel BE211 (PCI\VEN_8086&DEV_A840). It uses a WH radio and different firmware from the BE201; nekodrop does not support it.'
-$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7921/MT7922/MT7925); nekodrop cannot run here.'
+$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
 $ReportUrl = 'https://github.com/zheznanohana/nekodrop/blob/main/installer/report.ps1'
 $IssuesUrl = 'https://github.com/zheznanohana/nekodrop/issues'
 # Adapter names that say wireless. As report.ps1: not bare "Killer" (its
@@ -272,6 +277,68 @@ function Format-UnsupportedCardMessage($Devices) {
   return ($lines | ForEach-Object { ConvertTo-AsciiText $_ }) -join "`r`n"
 }
 
+# Match Windows Firewall application-filter paths that point at nekodrop's own
+# executables (e.g. a user clicking Cancel on a Windows Firewall prompt creates
+# an explicit Inbound Block rule for python\python.exe, which overrides every
+# port-based Allow rule and silently drops IPv6 multicast loopback, #277).
+function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
+  if ([string]::IsNullOrWhiteSpace($program) -or [string]::IsNullOrWhiteSpace($installDir)) { return $false }
+  $expanded = [Environment]::ExpandEnvironmentVariables($program.Trim().Trim('"')).Replace('/', '\')
+  $root = [Environment]::ExpandEnvironmentVariables($installDir.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+  if ($root.Length -le 3) { return $false }
+  foreach ($rel in 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'NekoDropService.exe') {
+    if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
+function Select-BlockingNekoDropFirewallRules($rules, [string]$installDir) {
+  $hit = @()
+  foreach ($r in @($rules)) {
+    if (-not $r) { continue }
+    if ("$($r.Action)" -ne 'Block') { continue }
+    if (Test-NekoDropFirewallProgram "$($r.Program)" $installDir) { $hit += $r }
+  }
+  return $hit
+}
+
+# Optional modules, in modules.json order. Every module's files are installed;
+# modules.json only says which are on. The client's --plugin-selftest checks that
+# this list matches Modules.All and app/client/modules/*/plugin.json.
+$NekoModules = @('quickshare', 'huaweishare', 'localsend', 'mta', 'relay', 'clash',
+                 'themes', 'dragfloat', 'finder', 'radar', 'list', 'grid')
+
+# Setup's -Modules auto: what an update keeps on. Nobody loses a part they had:
+# an install from before modules (no modules.json) keeps everything; one with
+# modules.json keeps exactly what it lists; only a new install starts with AirDrop.
+function Get-AutoModules([string]$Dir) {
+  $current = Join-Path $Dir 'modules.json'
+  if (Test-Path -LiteralPath $current) {
+    try {
+      $record = Get-Item -LiteralPath $current -Force
+      if ($record.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe module path' }
+      $list = @((Get-Content -LiteralPath $current -Raw | ConvertFrom-Json).modules | Where-Object { $_ })
+      return [pscustomobject]@{ Spec = ($list -join ','); Why = 'kept from the current install' }
+    } catch { throw 'Cannot read modules.json safely' }
+  }
+  if (Test-Path -LiteralPath (Join-Path $Dir 'nekodrop.exe')) {
+    return [pscustomobject]@{ Spec = 'quickshare,huaweishare,localsend,mta,relay,clash,themes,radar,list,grid'; Why = 'existing protocols only' }
+  }
+  return [pscustomobject]@{ Spec = ''; Why = 'new install, AirDrop only (more in the plugin store)' }
+}
+
+function Resolve-NekoModules([string]$Spec) {
+  $all = @($NekoModules)
+  if ("$Spec".Trim() -eq '*') { $chosen = $all }
+  else {
+    $chosen = @("$Spec" -split '[,; ]+' | ForEach-Object { $_.Trim().ToLowerInvariant() } |
+                Where-Object { $_ -and $_ -in $NekoModules } | Select-Object -Unique)
+  }
+  if (-not ($chosen | Where-Object { $_ -in 'radar', 'list', 'grid' })) { $chosen = @($chosen) + 'radar' }
+  # Keep the order of $NekoModules so modules.json is stable.
+  return [pscustomobject]@{ Chosen = @($all | Where-Object { $_ -in $chosen }) }
+}
+
 if ($SelfTest) {
   $fail = @()
   function Dev([string]$id, [string]$name = '', [string]$class = 'Net') {
@@ -283,7 +350,7 @@ if ($SelfTest) {
   function Ascii([string]$s) { return ("$s" -cmatch '^[\x09\x0A\x0D\x20-\x7E]*$') }
 
   # Exact supported IDs with a 4-hex boundary.
-  if ($SupportedCardPattern -ne '^PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717))(?=&|\\|$)') {
+  if ($SupportedCardPattern -ne '^PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))(?=&|\\|$)') {
     $fail += "supported-card pattern changed: $SupportedCardPattern"
   }
   foreach ($mtkDev in '7902', '7961', '0608', '7922', '0616') {
@@ -297,6 +364,12 @@ if ($SelfTest) {
   # AMD RZ717 is the MT7925 under AMD's ID (#195).
   if ('PCI\VEN_14C3&DEV_0717&SUBSYS_071714C3&REV_00\4&1' -notmatch $SupportedCardPattern) { $fail += '14C3:0717 (RZ717) not accepted as supported' }
   if ((Classify-WifiCard 'PCI\VEN_14C3&DEV_0717&SUBSYS_071714C3').Kind -ne 'supported-mt7925') { $fail += '14C3:0717 not classified as supported-mt7925' }
+  # MT7927 (experimental, on demand) under its three IDs.
+  foreach ($mt7927Dev in '7927', '6639', '0738') {
+    if ("PCI\VEN_14C3&DEV_$mt7927Dev&SUBSYS_E0FE105B&REV_00\6&1" -notmatch $SupportedCardPattern) { $fail += "14C3:$mt7927Dev not accepted" }
+    if ("PCI\VEN_14C3&DEV_$($mt7927Dev)1&SUBSYS_E0FE105B" -match $SupportedCardPattern) { $fail += "5-digit DEV_$($mt7927Dev)1 matched as MediaTek" }
+    if ((Classify-WifiCard "PCI\VEN_14C3&DEV_$mt7927Dev&SUBSYS_E0FE105B").Kind -ne 'supported-mt7927') { $fail += "14C3:$mt7927Dev not classified as supported-mt7927" }
+  }
   foreach ($d in $SupportedIntelIds) {
     if ("PCI\VEN_8086&DEV_$d&SUBSYS_00748086&REV_00\3&11583659&0&A3" -notmatch $SupportedCardPattern) { $fail += "8086:$d not accepted" }
     if ("PCI\VEN_8086&DEV_$d" -notmatch $SupportedCardPattern) { $fail += "8086:$d bare ID not accepted" }
@@ -354,7 +427,7 @@ if ($SelfTest) {
 
   # The MT7927 from #180 has PCI ID 6639, even when the vendor driver is absent.
   $mt7927 = Dev 'PCI\VEN_14C3&DEV_6639&SUBSYS_59201A3B&REV_00\4&1' '' ''
-  if (-not (Test-KnownWifiId $mt7927.InstanceId) -or (Test-SupportedWifiCard $mt7927)) { $fail += '14C3:6639 should be recognized as an unsupported Wi-Fi card' }
+  if (-not (Test-KnownWifiId $mt7927.InstanceId) -or -not (Test-SupportedWifiCard $mt7927)) { $fail += '14C3:6639 should be recognized as a supported Wi-Fi card' }
   # The second network adapter in #195 is a cellular modem. Its medium
   # identifies it even if a vendor adds "Wireless" to the adapter name.
   $wwan = Dev 'PCI\VEN_14C3&DEV_4D75&SUBSYS_35001CF8&REV_01\4&1'
@@ -366,26 +439,26 @@ if ($SelfTest) {
     if ($sel.Count -ne 1 -or $sel[0] -ne $legacyWlan) { $fail += "expected the wireless LAN adapter only, excluding $name" }
   }
 
-  # MediaTek MT7927 found by its medium, a USB stick (serial = MAC address) found
+  # MediaTek MT7663 found by its medium, a USB stick (serial = MAC address) found
   # by name, Intel Meteor Lake and BE200, an Intel ID nobody knows, Qualcomm,
   # Broadcom and an unknown vendor's wireless adapter: PCIe first, at most 5.
   $manyPnp = @(
     (Dev 'USB\VID_0BDA&PID_8812\00E04C000001' 'Realtek 8812AU Wireless LAN 802.11ac USB NIC'),
-    (Dev 'PCI\VEN_14C3&DEV_7927&SUBSYS_E0CD1A3B&REV_00\4&1' 'MediaTek Wi-Fi 7 MT7927 320MHz PCIe Adapter'),
+    (Dev 'PCI\VEN_14C3&DEV_7663&SUBSYS_E0CD1A3B&REV_00\4&1' 'MediaTek Wi-Fi MT7663 PCIe Adapter'),
     (Dev 'PCI\VEN_8086&DEV_2729&SUBSYS_00908086&REV_20\3&1' 'Intel(R) Wi-Fi 6E AX211 160MHz'),
     (Dev 'PCI\VEN_8086&DEV_272B&SUBSYS_00F48086&REV_1A\4&1' 'Intel(R) Wi-Fi 7 BE200 320MHz'),
     (Dev 'PCI\VEN_8086&DEV_1234&SUBSYS_00008086\4&1' 'Intel(R) Wireless Something'),
     (Dev 'PCI\VEN_17CB&DEV_1103&SUBSYS_010817CB\4&1' 'Qualcomm FastConnect 6900 Wi-Fi 6E Dual Band Simultaneous (DBS) WiFi Network Adapter'),
     (Dev 'PCI\VEN_14E4&DEV_43A0&SUBSYS_0000106B\4&1' 'Broadcom 802.11ac Network Adapter')
   )
-  $manyNics = @((Nic 'PCI\VEN_14C3&DEV_7927&SUBSYS_E0CD1A3B&REV_00\4&1' 9))
+  $manyNics = @((Nic 'PCI\VEN_14C3&DEV_7663&SUBSYS_E0CD1A3B&REV_00\4&1' 9))
   $sel = @(Select-WirelessDevices $manyPnp $manyNics)
   if ($sel.Count -ne 5) { $fail += "expected 5 wireless devices, got $($sel.Count)" }
   if (@($sel | Where-Object { $_.InstanceId -match '^USB\\' }).Count) { $fail += 'a USB adapter came before 5 PCIe cards' }
   $all = @(Select-WirelessDevices ($manyPnp | Select-Object -First 3) @())
   if ($all.Count -ne 3 -or $all[-1].InstanceId -notmatch '^USB\\') { $fail += 'the USB adapter is not listed after the PCIe cards' }
   $msg = Format-UnsupportedCardMessage $all
-  foreach ($want in 'USB\VID_0BDA&PID_8812', 'not supported: USB adapter', 'MediaTek MT7927 (Wi-Fi 7)', 'not supported: MediaTek', 'Intel Ma (Meteor Lake CNVi)', 'firmware is not shipped upstream') {
+  foreach ($want in 'USB\VID_0BDA&PID_8812', 'not supported: USB adapter', 'MediaTek MT7663', 'not supported: MediaTek', 'Intel Ma (Meteor Lake CNVi)', 'firmware is not shipped upstream') {
     if (-not $msg.Contains($want)) { $fail += "message lacks '$want'" }
   }
   if ($msg.Contains('00E04C000001')) { $fail += 'message shows the USB serial number' }
@@ -407,6 +480,8 @@ if ($SelfTest) {
       $fail += "A840 $model not accepted as experimental"
     }
   }
+  $ax211 = Dev 'PCI\VEN_8086&DEV_A840&SUBSYS_00948086&REV_10\3&1' 'Intel(R) Wi-Fi 6E AX211 160MHz'
+  if (-not (Test-SupportedWifiCard $ax211) -or (Classify-WifiCard $ax211.InstanceId $ax211.FriendlyName).Kind -ne 'supported') { $fail += 'A840 AX211 not accepted' }
   $be211 = Dev $a840Id 'Intel(R) Wi-Fi 7 BE211 320MHz'
   if ((Test-SupportedWifiCard $be211) -or (Classify-WifiCard $be211.InstanceId $be211.FriendlyName).Kind -ne 'intel-be211') { $fail += 'A840 BE211 not refused' }
   if ($Be211UnsupportedMessage -notmatch 'BE211.*DEV_A840.*WH radio.*different firmware') { $fail += 'A840 BE211 refusal message incomplete' }
@@ -449,6 +524,20 @@ if ($SelfTest) {
   foreach ($k in $WifiKinds.Keys) {
     if (-not (Ascii ($WifiKinds[$k] -join ' '))) { $fail += "kind $k text is not ASCII" }
   }
+
+  # Stale Windows Firewall Block rules targeting nekodrop executables (#277).
+  $fwTarget = 'C:\Program Files\nekodrop'
+  if (-not (Test-NekoDropFirewallProgram 'C:\Program Files\nekodrop\python\python.exe' $fwTarget)) { $fail += 'exact python.exe path not matched' }
+  if (-not (Test-NekoDropFirewallProgram '%ProgramFiles%\AuroraDrop\python\python.exe' ($env:ProgramFiles + '\AuroraDrop'))) { $fail += 'expanded ProgramFiles path not matched' }
+  if (Test-NekoDropFirewallProgram 'C:\Python312\python.exe' $fwTarget) { $fail += 'unrelated python.exe matched' }
+  if (Test-NekoDropFirewallProgram 'Any' $fwTarget) { $fail += 'Any program filter matched' }
+  $fwSample = @(
+    [pscustomobject]@{ DisplayName = 'Python'; Action = 'Block'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+    [pscustomobject]@{ DisplayName = 'Python Allow'; Action = 'Allow'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+    [pscustomobject]@{ DisplayName = 'Other Python'; Action = 'Block'; Program = 'C:\Python312\python.exe' }
+  )
+  $fwHits = @(Select-BlockingNekoDropFirewallRules $fwSample $fwTarget)
+  if ($fwHits.Count -ne 1 -or $fwHits[0].DisplayName -ne 'Python') { $fail += "blocking firewall rule selection: got $($fwHits.Count)" }
 
   # The tables and functions are a copy of report.ps1's, and the supported IDs
   # are restore.ps1's too: compare them when those files sit beside this one
@@ -496,6 +585,12 @@ if ($SelfTest) {
     if ($null -eq $theirs -or (ConvertTo-Comparable $SupportedIntelIds) -ne (ConvertTo-Comparable $theirs)) { $fail += "restore.ps1's `$SupportedIntelIds differ" }
   } else { Write-Host 'install.ps1 self-test: restore.ps1 not beside it, ID comparison skipped' }
 
+  $mods = Resolve-NekoModules '*'
+  if ($mods.Chosen.Count -ne $NekoModules.Count) { $fail += 'modules *: not everything chosen' }
+  $mods = Resolve-NekoModules ''
+  if (($mods.Chosen -join ',') -ne 'radar') { $fail += "modules empty: $($mods.Chosen -join ',')" }
+  $mods = Resolve-NekoModules 'grid, HuaweiShare,bogus'
+  if (($mods.Chosen -join ',') -ne 'huaweishare,grid') { $fail += "modules mixed: $($mods.Chosen -join ',')" }
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
   Write-Host 'install.ps1 self-test: card check, wireless selection, refusal message and card tables passed'
   exit 0
@@ -513,6 +608,8 @@ try {
 } catch { Write-Error -ErrorAction Continue ("PREFLIGHT FAILED: " + $_.Exception.Message); exit 1 }
 
 if ($DryRun) { $native | ConvertTo-Json -Depth 5; 'Dry run: preflight only; no changes.'; exit 0 }
+
+if (-not $AllowLocalSigning) { throw 'Explicit consent for machine-wide certificate trust required / 未授权本机证书信任' }
 
 # --------------------------------------------------------------- elevation
 # What "#Requires -RunAsAdministrator" did, before anything is written (the
@@ -533,27 +630,43 @@ if ((Get-Item -LiteralPath $LogDir -Force).Attributes -band [IO.FileAttributes]:
   throw "Refusing reparse point: $LogDir"
 }
 & $native.Tools['icacls.exe'] $LogDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+if($LASTEXITCODE -ne 0){throw 'Cannot secure installer journal'}
+Assert-AuroraProtectedRoot $LogDir
 $previousError=Join-Path $LogDir 'install-error.txt'
 if(Test-Path -LiteralPath $previousError){Move-Item -LiteralPath $previousError -Destination ($previousError+'.'+[DateTime]::UtcNow.Ticks+'.bak')}
 if (-not $DryRun) { Start-Transcript (Join-Path $LogDir ('install-'+[DateTime]::UtcNow.Ticks+'.log')) | Out-Null }
 $native | ConvertTo-Json -Depth 5 | Write-Output
+$script:SigningLeaf = $null
+$script:TrustAttempted = @()
 $script:ServiceWasRunning = $false
 $script:TapTransaction=[guid]::NewGuid().ToString()
 trap {
+  # Roll back only this transaction's new public certificate, before restoring files.
+  if ($script:SigningLeaf) {
+    foreach ($store in $script:TrustAttempted) {
+      try { Remove-AuroraTrustEntry $store $script:SigningLeaf }
+      catch { Write-Warning "Trust rollback pending in $store for $($script:SigningLeaf.Thumbprint): $($_.Exception.Message)" }
+    }
+  }
   $_ | Out-String | Set-Content (Join-Path $LogDir 'install-error.txt') -Encoding utf8
   try{ & "$Source\setup-tap.ps1" -Uninstall -OnlyTransaction $script:TapTransaction | Out-Host }
   catch{ $_ | Out-String | Set-Content (Join-Path $LogDir 'tap-rollback-error.txt') -Encoding utf8 }
   if($script:LifecycleJournal){
     try{
-      $prior=Restore-LifecyclePublicPayload $script:LifecycleJournal
+      $prior=Restore-LifecyclePublicPayload $script:LifecycleJournal -ExpectedTarget $Target
       if($prior.owner){
+        $observed=Get-LifecycleServiceOwner (Get-CimInstance Win32_Service -Filter "Name='NekoDropService'" -ErrorAction Stop)
+        if($prior.owner.Executable -ine $script:PriorOwner.Executable){throw 'Rollback owner mismatch'}
+        if(!$observed -or $observed.Executable -notin @($prior.owner.Executable,(Join-Path $Target 'NekoDropService.exe'))){throw 'Service ownership changed. Manual rollback required.'}
+        Assert-AuroraServicePair $prior.owner.Root
+        Assert-AuroraProtectedRoot $prior.owner.Root
         $scArgs='config NekoDropService binPath= "\"'+$prior.owner.Executable+'\""'
         $restored=Start-Process -FilePath $native.Tools['sc.exe'] -ArgumentList $scArgs -WindowStyle Hidden -Wait -PassThru
         if($restored.ExitCode){throw 'Service path rollback failed'}
         $type=switch($prior.owner.StartMode){'Auto'{'Automatic'}'Disabled'{'Disabled'}default{'Manual'}}
         Set-Service -Name NekoDropService -StartupType $type
       }
-    }catch{$_|Out-String|Set-Content -LiteralPath (Join-Path $script:LifecycleJournal 'rollback-error.txt') -Encoding utf8}
+    }catch{$script:ServiceWasRunning=$false;$_|Out-String|Set-Content -LiteralPath (Join-Path $script:LifecycleJournal 'rollback-error.txt') -Encoding utf8}
   }
   # If an upgrade stopped an already-running service and then failed later
   # (e.g. driver signing), restart the service so a working install isn't left dead (#73).
@@ -596,6 +709,13 @@ if (-not ($pnpAll | Where-Object { Test-SupportedWifiCard $_ })) {
 }
 
 'Offline dependencies'
+if ("$Modules".Trim() -eq 'auto') {
+  $auto = Get-AutoModules $Target
+  $Modules = $auto.Spec
+  "  modules: $($auto.Why)"
+}
+$moduleSet = Resolve-NekoModules $Modules
+"  modules: $(if ($moduleSet.Chosen) { $moduleSet.Chosen -join ', ' } else { '(none)' })"
 Step 'validate/install offline TAP before stopping any existing application' {
   & "$Source\setup-tap.ps1" -AllowSharedRepair:$AllowTapRepair -TransactionId $script:TapTransaction | Out-Host
 }
@@ -622,6 +742,7 @@ function Stop-FromTarget {
 Step 'prepare recoverable public runtime and service journal' {
   . (Join-Path $PSScriptRoot 'migration-journal.ps1')
   $priorService=Get-CimInstance Win32_Service -Filter "Name='NekoDropService'"
+  Assert-LifecycleTarget $Target -AllowServiceSwitch:$AllowServiceSwitch -AllowInnoBootstrap:$InnoBootstrap
   $script:PriorOwner=Get-LifecycleServiceOwner $priorService
   $script:LifecycleJournal=Join-Path $LogDir ('migration-'+[DateTime]::UtcNow.Ticks)
   New-LifecycleJournal -Source $Source -Target $Target -Directory $script:LifecycleJournal -Owner $script:PriorOwner | Out-Null
@@ -639,6 +760,21 @@ Step 'stop an earlier service' {
 }
 Step "copy to $Target" {
   New-Item -ItemType Directory -Force $Target | Out-Null
+  if ((Get-Item -LiteralPath $Target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "Refusing reparse point: $Target"
+  }
+  # Only the checked target is touched. Reject inherited writes before publishing service binaries.
+  # Match Program Files permissions even for custom install paths (e.g. C:\nekodrop)
+  # so non-admin users cannot replace binaries executed by NekoDropService (SYSTEM),
+  # while keeping Users and AppContainer/Explorer read+execute access intact.
+  & $native.Tools['icacls.exe'] $Target /setowner "*S-1-5-32-544" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to secure target owner' }
+  & $native.Tools['icacls.exe'] $Target /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" "*S-1-15-2-1:(OI)(CI)RX" "*S-1-15-2-2:(OI)(CI)RX" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to secure target ACL' }
+  Assert-AuroraProtectedRoot $Target
+  # Fresh directories have no prior marker. In-place upgrades have a journaled marker.
+  @{status='pending';target=[IO.Path]::GetFullPath($Target).TrimEnd('\');transaction=(Split-Path $script:LifecycleJournal -Leaf)} |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Target 'auroradrop-install-complete.json') -Encoding UTF8
   # The Explorer menu (nekodrop-shell.dll) is loaded by explorer.exe and its
   # COM hosts, which are not ours to stop, so the copy failed on it five times
   # in a row.  A loaded DLL can still be renamed: move it aside, Explorer keeps
@@ -683,71 +819,42 @@ public static extern bool MoveFileEx(string from, string to, int flags);
   }
   # Only the sparse package is shipped in shell\; signing uses inbox system APIs.
   $srcMsix = Join-Path $Source 'shell\nekodrop-shell.msix'
+  # Record which modules are on for the client (Modules.cs) and the plugin store.
+  $modulesJson = [ordered]@{ modules = @($moduleSet.Chosen) } | ConvertTo-Json -Compress
+  [IO.File]::WriteAllText((Join-Path $Target 'modules.json'), $modulesJson, (New-Object Text.UTF8Encoding $false))
   $dstShell = Join-Path $Target 'shell'
   $sameRoot = [IO.Path]::GetFullPath($Source).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Target).TrimEnd('\')
   if (Test-Path -LiteralPath $srcMsix) {
     New-Item -ItemType Directory -Force $dstShell | Out-Null
     if (-not $sameRoot) { Copy-Item -LiteralPath $srcMsix -Destination $dstShell -Force }
   }
-  if (-not $sameRoot -and (Test-Path -LiteralPath $dstShell)) {
-    # Upgrades from earlier versions: remove signtool.exe and its SDK DLLs left in $Target\shell\.
-    Get-ChildItem -LiteralPath $dstShell -Force -ErrorAction SilentlyContinue |
-      Where-Object { $_.Name -ine 'nekodrop-shell.msix' } |
-      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-  }
-  # Upgrades from earlier versions: the kernel-driver route is gone and the package
-  # no longer ships kdriver\; drop the copy an older install left behind.
-  if (-not $sameRoot) {
-    $kd = Join-Path $Target 'kdriver'
-    if (Test-Path -LiteralPath $kd) {
-      Remove-Item -LiteralPath $kd -Recurse -Force -ErrorAction SilentlyContinue
-    }
-  }
-  # Upgrades from earlier versions: remove duplicate crypto wheels moved to pydeps\.
-  if (Test-Path -LiteralPath (Join-Path $Target 'pydeps\cryptography')) {
-    foreach ($worker in 'quickshare', 'huaweishare') {
-      $wdir = Join-Path $Target $worker
-      if (-not (Test-Path -LiteralPath $wdir)) { continue }
-      foreach ($pat in 'cryptography', 'cryptography-*.dist-info', 'cffi', 'cffi-*.dist-info',
-                       'pycparser', 'pycparser-*.dist-info', '_cffi_backend*.pyd') {
-        Get-ChildItem -LiteralPath $wdir -Filter $pat -Force -ErrorAction SilentlyContinue |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-      }
-    }
-  }
-  # Upgrades from earlier versions: remove trimmed Python extensions no longer shipped.
-  $dstPy = Join-Path $Target 'python'
-  if (Test-Path -LiteralPath $dstPy) {
-    foreach ($unused in 'sqlite3.dll', '_sqlite3.pyd', 'python.cat', 'pythonw.exe',
-                        '_zoneinfo.pyd', '_msi.pyd', 'winsound.pyd') {
-      if (-not (Test-Path -LiteralPath (Join-Path $Source "python\$unused"))) {
-        Remove-Item (Join-Path $dstPy $unused) -Force -ErrorAction SilentlyContinue
-      }
-    }
-  }
-  # Upgrades from single-file builds: remove stale .NET self-extract caches left by earlier versions.
-  foreach ($cache in 'C:\Windows\System32\config\systemprofile\AppData\Local\Temp\.net\NekoDropService',
-                     'C:\Windows\Temp\.net\NekoDropService',
-                     (Join-Path $env:TEMP '.net\nekodrop')) {
-    if (Test-Path -LiteralPath $cache) {
-      Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue
-    }
-  }
+
 }
 
 'Driver'
 $driver = Join-Path $Target 'driver'
 Step 'sign the register-proxy driver with a certificate made and trusted on this PC' {
-  foreach ($store in $TrustStores) {
-    Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item
-  }
+  # Subject is fixed by the sparse MSIX Publisher. It does not establish ownership.
+  # Do not remove legacy certificates by subject. Other installations can
+  # have the same display name. Keep existing trust intact during rollback.
   $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $CertSubject `
             -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable `
             -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(10)
   try {
     $public = Join-Path $driver 'nekodrop-signing.cer'
     Export-Certificate -Cert $cert -FilePath $public | Out-Null
-    foreach ($store in $TrustStores) { Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+    $script:SigningLeaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData)
+    # A public thumbprint is sufficient for manual recovery after power loss.
+    $cert.Thumbprint | Set-Content -LiteralPath (Join-Path $script:LifecycleJournal 'local-signer.txt') -Encoding ASCII
+    foreach ($store in $TrustStores) {
+      if (Test-Path -LiteralPath "Cert:\LocalMachine\$store\$($cert.Thumbprint)" -ErrorAction Stop) {
+        throw 'Refusing to take ownership of existing trust'
+      }
+      $script:TrustAttempted += $store
+      Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+      $entry = Get-Item -LiteralPath "Cert:\LocalMachine\$store\$($cert.Thumbprint)" -ErrorAction Stop
+      if (!(Test-AuroraTrustMatch $entry $script:SigningLeaf)) { throw 'Unexpected machine certificate' }
+    }
     # SHA-256 signing uses the inbox Windows signer through our source-built helper.
     foreach ($file in 'winawdl_regproxy.cat', 'winawdl_regproxy.dll') {
       $full = Join-Path $driver $file
@@ -758,9 +865,6 @@ Step 'sign the register-proxy driver with a certificate made and trusted on this
     # The Explorer menu's sparse package (Windows 11 first level), same certificate.
     # Not fatal: the classic menu under "Show more options" works without it.
     $msix = Join-Path $Target 'shell\nekodrop-shell.msix'
-    # An earlier registration was signed by the certificate just replaced: drop it,
-    # each user's client registers the new one at its next start.
-    Get-AppxPackage -AllUsers -Name nekodrop.shell -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
     if (Test-Path $msix) {
       try { Invoke-AuroraSigning $msix $cert }
       catch { "    the Explorer menu package could not be signed: $($_.Exception.Message)" }
@@ -797,6 +901,13 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share and 
 
 'Service'
 Step 'install NekoDropService (LocalSystem) and start it if enabled' {
+  Assert-AuroraServiceTree $Target
+  Assert-AuroraServicePair $Target
+  foreach($name in 'NekoDropService.exe','NekoDropService.dll'){
+    Assert-AuroraProtectedRoot (Join-Path $Target $name)
+  }
+  $currentOwner=Get-LifecycleServiceOwner (Get-CimInstance Win32_Service -Filter "Name='NekoDropService'" -ErrorAction Stop)
+  if([string]$currentOwner.Executable -ine [string]$script:PriorOwner.Executable){throw 'Service owner changed during installation'}
   $exe = Join-Path $Target 'NekoDropService.exe'
   if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
     New-Service -Name $Service -BinaryPathName "`"$exe`"" -DisplayName 'nekodrop AirDrop' `
@@ -829,6 +940,9 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
     Write-Warning 'NekoDropService is disabled. To use AirDrop again, set nekodrop AirDrop to Automatic and start it in Windows Services.'
   }
 }
-@{status='complete';target=[IO.Path]::GetFullPath($Target).TrimEnd('\');version=(Get-Item -LiteralPath (Join-Path $Target 'nekodrop.dll')).VersionInfo.ProductVersion;completed=(Get-Date -Format o)} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Target 'auroradrop-install-complete.json') -Encoding UTF8
-if ($DryRun) { 'Dry run: nothing was changed.' } else { 'nekodrop is installed.'; Stop-Transcript | Out-Null }
+@{status='complete';signerThumbprint=$script:SigningLeaf.Thumbprint;target=[IO.Path]::GetFullPath($Target).TrimEnd('\');version=(Get-Item -LiteralPath (Join-Path $Target 'nekodrop.dll')).VersionInfo.ProductVersion;completed=(Get-Date -Format o)} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Target 'auroradrop-install-complete.json') -Encoding UTF8
+$script:TrustAttempted = @() # completion marker committed
+'complete' | Set-Content -LiteralPath (Join-Path $script:LifecycleJournal 'completion.txt') -Encoding ascii -ErrorAction Continue
+'AuroraDrop is installed.'
+Stop-Transcript -ErrorAction Continue | Out-Null
 exit 0

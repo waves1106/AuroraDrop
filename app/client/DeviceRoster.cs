@@ -18,7 +18,7 @@ internal static class DeviceRoster
         : LocalSendEngine.IsRequest(id) ? LocalSendEngine.ProtocolName
         : QuickShareEngine.IsRequest(id) ? QuickShareEngine.Protocol
         : HuaweiShareEngine.IsRequest(id) ? HuaweiShareEngine.Protocol
-        : "airdrop";
+        : PluginHost.ProtocolOfRequest(id) ?? "airdrop";
 
     /// <summary>
     /// Attaches <paramref name="request"/> to its sender's row, or to a
@@ -62,7 +62,7 @@ internal static class DeviceRoster
     {
         if (peer.ForAsk || peer.Ask is not null) return null;
         var claims = devices.Where(d => d != peer && d.ForAsk && d.Ask is not null &&
-                                        d.Protocol == peer.Protocol && Belongs(peer, d.Ask)).ToList();
+                                        SameProtocol(d.Protocol, peer.Protocol) && Belongs(peer, d.Ask)).ToList();
         if (claims.Count != 1) return null;
         var placeholder = claims[0];
         var request = placeholder.Ask!;
@@ -70,7 +70,7 @@ internal static class DeviceRoster
         // device shares that name, claiming could put the request on the wrong
         // one, so leave the placeholder instead of merging.
         if (request.PeerId is null && request.PeerAddress is null &&
-            devices.Any(d => d != peer && !d.ForAsk && d.Protocol == peer.Protocol &&
+            devices.Any(d => d != peer && !d.ForAsk && SameProtocol(d.Protocol, peer.Protocol) &&
                              string.Equals(d.Name, peer.Name, StringComparison.OrdinalIgnoreCase)))
             return null;
         placeholder.Ask = null;
@@ -85,9 +85,14 @@ internal static class DeviceRoster
         (d.Protocol == "airdrop" && !string.IsNullOrEmpty(id) &&
          (SameAddress(d.Id, id) || SameAddress(d.Address, id)));
 
+    static bool SameProtocol(string a, string b)
+    {
+        return string.Equals(a, b, StringComparison.Ordinal);
+    }
+
     static Device? Find(IList<Device> devices, string protocol, Request request)
     {
-        var known = devices.Where(d => !d.ForAsk && d.Protocol == protocol && d.Ask is null);
+        var known = devices.Where(d => !d.ForAsk && SameProtocol(d.Protocol, protocol) && d.Ask is null);
         if (request.PeerAddress is { Length: > 0 } address)
             return known.FirstOrDefault(d => SameAddress(d.Address, address) ||
                                              protocol == "airdrop" && SameAddress(d.Id, address));

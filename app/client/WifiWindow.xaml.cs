@@ -20,6 +20,11 @@ public partial class WifiWindow : Window
     static App A => App.Instance;
     const string PortalUrl = "http://www.msftconnecttest.com/redirect";
     string? _expanded; /* the network whose password box is open */
+    /* The service pushes its whole state often (scans, every toggle). Rebuilding every row each time made
+       all the switches flash and reset an open password box: rows are only rebuilt when they change. */
+    string? _networksKey;
+    readonly Dictionary<string, SavedRowView> _savedRows = [];
+    sealed record SavedRowView(string Shape, Border Box, CheckBox Check);
 
     (string Ip, string Gateway, bool Limited) _address = ("", "", false);
     string _connectedSsid = "";
@@ -171,6 +176,18 @@ public partial class WifiWindow : Window
         return ("", "", false);
     }
 
+    internal void RefreshThemeVisuals()
+    {
+        _networksKey = null;
+        _savedRows.Clear();
+        if (A.Service.CurrentState is { } state) Render(state);
+    }
+
+    /// <summary>Concurrent is chosen and runs on demand because of the card, not because of the network (concurrentFallback).</summary>
+    internal static bool CardCannotKeepWifi(JsonObject o) =>
+        (string?)o["mode"] == "concurrent" && (string?)o["effectiveMode"] == "ondemand" &&
+        string.IsNullOrEmpty((string?)o["concurrentFallback"]);
+
     internal void Render(JsonObject o)
     {
         if (_closed) return;
@@ -182,7 +199,11 @@ public partial class WifiWindow : Window
         var connected = wifi == "connected";
 
         bool retained = (bool?)o["stationRetained"] == true;
-        bool showStation = mode == "concurrent" || retained;
+        // The card has no station beside AirDrop (MT7921, #376): Concurrent is chosen, but it runs on demand.
+        bool cardCannot = CardCannotKeepWifi(o);
+        bool showStation = mode == "concurrent" && !cardCannot || retained;
+        NotConcurrentHint.Text = L.T(cardCannot ? "wifi.cardNoConcurrent" : "wifi.notConcurrentHint");
+        SwitchModeButton.Visibility = cardCannot ? Visibility.Collapsed : Visibility.Visible;
         NotConcurrent.Visibility = showStation ? Visibility.Collapsed : Visibility.Visible;
         Concurrent.Visibility = showStation ? Visibility.Visible : Visibility.Collapsed;
         ResumeButton.Visibility = retained ? Visibility.Visible : Visibility.Collapsed;
@@ -212,9 +233,9 @@ public partial class WifiWindow : Window
         }
         StateDetail.SetResourceReference(TextBlock.ForegroundProperty, stateBrush);
         StateGlyph.SetResourceReference(TextBlock.ForegroundProperty, connected ? "Accent" : "Text3");
-        // Connected: the whole card is highlighted (accent tint and outline).
+        // Connected: the whole card is highlighted (accent tint; framed skins keep crisp Frame outline).
         CurrentCard.SetResourceReference(Border.BackgroundProperty, connected ? "AccentSubtle" : "Card");
-        CurrentCard.SetResourceReference(Border.BorderBrushProperty, connected ? "Accent" : "Border");
+        CurrentCard.SetResourceReference(Border.BorderBrushProperty, Theme.Current.FramedCards ? "Frame" : (connected ? "Accent" : "Border"));
         AddressRow.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         DisconnectButton.Visibility = !retained && ssid != "" ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.IsEnabled = radio == "on" && !scanning;
@@ -225,33 +246,64 @@ public partial class WifiWindow : Window
             serviceError = App.UnsupportedNetworkText(serviceError[unsupported.Length..]) + L.T("wifi.unsupported.fix");
         if (serviceError != "") ShowError(serviceError);
 
-        NetworkList.Children.Clear();
         var networks = (o["networks"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
         EmptyCard.Visibility = networks.Count == 0 && !scanning ? Visibility.Visible : Visibility.Collapsed;
         NetworkCard.Visibility = networks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        for (var i = 0; i < networks.Count; i++) NetworkList.Children.Add(Row(networks[i], i > 0));
+        var networksKey = (o["networks"]?.ToJsonString() ?? "") + "\n" + _expanded;
+        if (networksKey != _networksKey)
+        {
+            _networksKey = networksKey;
+            NetworkList.Children.Clear();
+            for (var i = 0; i < networks.Count; i++) NetworkList.Children.Add(Row(networks[i], i == 0, i == networks.Count - 1));
+        }
 
-        SavedList.Children.Clear();
         var known = (o["known"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
         SavedTitle.Text = L.F("wifi.savedCount", known.Count);
+        var rows = new List<UIElement>();
+        var seen = new HashSet<string>();
         for (var i = 0; i < known.Count; i++)
         {
             var k = known[i];
             var kSsid = (string?)k["ssid"] ?? "";
-            SavedList.Children.Add(SavedRow(kSsid, (bool?)k["auto"] ?? true, (bool?)k["hidden"] ?? false,
-                                            kSsid == ssid && connected, i > 0));
+            var auto = (bool?)k["auto"] ?? true;
+            var hidden = (bool?)k["hidden"] ?? false;
+            var isConnected = kSsid == ssid && connected;
+            var key = seen.Add(kSsid) ? kSsid : kSsid + "\n" + i;
+            var shape = $"{hidden}|{isConnected}|{i == 0}|{i == known.Count - 1}";
+            if (_savedRows.TryGetValue(key, out var view) && view.Shape == shape)
+            {
+                // Only this network's switch changed (or nothing): leave the row alone.
+                if (view.Check.IsChecked != auto) view.Check.IsChecked = auto;
+            }
+            else
+            {
+                var (box, check) = SavedRow(kSsid, auto, hidden, isConnected, i == 0, i == known.Count - 1);
+                view = _savedRows[key] = new SavedRowView(shape, box, check);
+            }
+            rows.Add(view.Box);
+        }
+        foreach (var gone in _savedRows.Keys.Where(k => !rows.Contains(_savedRows[k].Box)).ToList()) _savedRows.Remove(gone);
+        if (!SavedList.Children.Cast<UIElement>().SequenceEqual(rows))
+        {
+            SavedList.Children.Clear();
+            foreach (var row in rows) SavedList.Children.Add(row);
         }
     }
 
-    /// <summary>A rule above a row of a card list, after the first.</summary>
-    Border RowBox(bool ruled, Thickness padding) => new()
+    /// <summary>A row inside a rounded card list: ruled after the first, rounded at outer card corners.</summary>
+    Border RowBox(bool isFirst, bool isLast, Thickness padding)
     {
-        BorderThickness = new Thickness(0, ruled ? 1 : 0, 0, 0),
-        BorderBrush = (Brush)FindResource("Border"),
-        Padding = padding,
-    };
+        var r = Theme.Current.ListRowCornerRadius;
+        return new()
+        {
+            BorderThickness = new Thickness(0, isFirst ? 0 : 1, 0, 0),
+            BorderBrush = (Brush)FindResource("Border"),
+            CornerRadius = new CornerRadius(isFirst ? r : 0, isFirst ? r : 0, isLast ? r : 0, isLast ? r : 0),
+            Padding = padding,
+        };
+    }
 
-    UIElement Row(JsonObject n, bool ruled)
+    UIElement Row(JsonObject n, bool isFirst, bool isLast)
     {
         var ssid = (string?)n["ssid"] ?? "";
         var dbm = (int?)n["dbm"] ?? -90;
@@ -259,7 +311,7 @@ public partial class WifiWindow : Window
         var saved = (bool?)n["saved"] ?? false;
         var isConnected = (bool?)n["connected"] ?? false;
         var open = sec is "open" or "owe";
-        var box = RowBox(ruled, new Thickness(12));
+        var box = RowBox(isFirst, isLast, new Thickness(12));
         // The network in use: the row highlighted, "connected" in the accent instead of a button.
         if (isConnected) box.SetResourceReference(Border.BackgroundProperty, "AccentSubtle");
         var stack = new StackPanel();
@@ -295,7 +347,9 @@ public partial class WifiWindow : Window
         if (saved)
         {
             var tag = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 0, 6, 1), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            tag.SetResourceReference(Border.BackgroundProperty, "AccentSubtle");
+            tag.SetResourceReference(Border.BackgroundProperty, isConnected ? "DialogSurface" : "AccentSubtle");
+            tag.SetResourceReference(Border.BorderBrushProperty, "Frame");
+            tag.SetResourceReference(Border.BorderThicknessProperty, "SkinOutline");
             var tagText = new TextBlock { Text = L.T("wifi.savedTag"), FontSize = 10 };
             tagText.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
             tag.Child = tagText;
@@ -341,9 +395,9 @@ public partial class WifiWindow : Window
         return box;
     }
 
-    UIElement SavedRow(string ssid, bool auto, bool hidden, bool isConnected, bool ruled)
+    (Border Box, CheckBox Check) SavedRow(string ssid, bool auto, bool hidden, bool isConnected, bool isFirst, bool isLast)
     {
-        var box = RowBox(ruled, new Thickness(12, 10, 12, 10));
+        var box = RowBox(isFirst, isLast, new Thickness(12, 10, 12, 10));
         if (isConnected) box.SetResourceReference(Border.BackgroundProperty, "AccentSubtle");
         var row = new DockPanel();
         var forget = new Button { Content = L.T("wifi.forget"), Style = (Style)FindResource("LinkButton"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -365,8 +419,14 @@ public partial class WifiWindow : Window
             connect.Click += (_, _) => Connect(ssid, null, null, hidden: true);
             connectSlot = connect;
         }
-        DockPanel.SetDock(connectSlot, Dock.Right);
-        row.Children.Add(connectSlot);
+        // "Connected" text and the Connect button differ in width: one shared column keeps the
+        // "Auto" label and its switch lined up on every row.
+        var slot = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        slot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "WifiConnectSlot" });
+        connectSlot.HorizontalAlignment = HorizontalAlignment.Right;
+        slot.Children.Add(connectSlot);
+        DockPanel.SetDock(slot, Dock.Right);
+        row.Children.Add(slot);
 
         var check = new CheckBox { Style = (Style)FindResource("WinToggle"), IsChecked = auto, ToolTip = L.T("wifi.autoConnect") };
         check.Click += (_, _) => A.Service.Send(new JsonObject { ["do"] = "wifi-auto", ["ssid"] = ssid, ["on"] = check.IsChecked == true });
@@ -380,7 +440,7 @@ public partial class WifiWindow : Window
         if (hidden) label.ToolTip = L.T("wifi.hiddenShort");
         row.Children.Add(label);
         box.Child = row;
-        return box;
+        return (box, check);
     }
 
     void Refresh_Click(object sender, RoutedEventArgs e) => Scan();

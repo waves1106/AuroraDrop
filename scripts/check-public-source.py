@@ -18,7 +18,7 @@ for name in filter(None,paths):
         raise SystemExit('Media asset requires recorded redistribution approval: '+name)
 text=(root/'README.md').read_text(encoding='utf-8')
 assert not re.search(r'[\u3400-\u9fff]',text)
-assert text.count('docs/assets/')==3
+assert all(f'docs/assets/glass02-{name}.png' in text for name in ('nearby', 'appearance'))
 assert 'https://github.com/zheznanohana/nekodrop' in text
 assert 'https://github.com/zheznanohana' in text
 assert '<video' not in text

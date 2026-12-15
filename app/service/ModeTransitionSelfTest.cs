@@ -8,6 +8,50 @@ static class ModeTransitionSelfTest
         var failures = new List<string>();
         void Check(bool ok, string why) { if (!ok) failures.Add("mode transition: " + why); }
 
+        Check(ControlPipe.Allowed(3, 3, 3), "console owner session");
+        Check(!ControlPipe.Allowed(3, 3, 4), "remote session");
+        Check(!ControlPipe.Allowed(4, 3, 3), "stale console");
+        Check(!ControlPipe.Allowed(0, 0, 0) && !ControlPipe.Allowed(uint.MaxValue, uint.MaxValue, uint.MaxValue), "no console");
+
+        // #286: TX status stopped (760606 submitted, 760411 done) and nothing moved for a minute.
+        var stall = new TxStallDetector();
+        var t0 = new DateTime(2026, 12, 5, 18, 56, 40, DateTimeKind.Utc);
+        Check(!stall.Observe(760606, 760411, t0), "tx stall: not on the first sample");
+        Check(!stall.Observe(760606, 760411, t0.AddSeconds(10)), "tx stall: not before 15 s");
+        Check(stall.Observe(760606, 760411, t0.AddSeconds(15)), "tx stall: after 15 s with 195 frames stuck");
+        stall.Reset();
+        Check(!stall.Observe(760606, 760411, t0.AddSeconds(20)), "tx stall: starts over after a reset");
+        var idle = new TxStallDetector();
+        Check(!idle.Observe(1000, 990, t0) && !idle.Observe(1000, 990, t0.AddMinutes(5)), "tx stall: a few frames waiting is not a stall");
+        var busy = new TxStallDetector();
+        Check(!busy.Observe(5000, 4000, t0) && !busy.Observe(5200, 4100, t0.AddSeconds(20)), "tx stall: status still arriving is not a stall");
+        var completedWithFails = new TxStallDetector();
+        Check(!completedWithFails.Observe(760303, 760234, 69, t0) &&
+              !completedWithFails.Observe(760303, 760234, 69, t0.AddMinutes(5)),
+              "tx stall: accumulated failed completions do not count as frames stuck in flight");
+        var failing = new TxStallDetector();
+        Check(!failing.Observe(200, 100, 10, t0) && !failing.Observe(200, 100, 15, t0.AddSeconds(20)),
+              "tx stall: failed TX completions still arriving are not a firmware stall");
+
+
+        Check(RxDeafDetector.Frames("rx: 0 frames, 0 awdl, 0 addressed to us, 0 our own echoes; tx: 3972 acked, 0 failed", "rx: ") == 0 &&
+              RxDeafDetector.Frames("scan: 176 frames (170 mgmt, 0 ctrl, 6 data), 12 beacons or probe responses", "scan: ") == 176 &&
+              RxDeafDetector.Frames("scan: yielded to AirDrop traffic", "scan: ") is null, "#403: frame counts in the radio's lines");
+        var deaf = new RxDeafDetector();
+        deaf.Scanned(0);
+        Check(!deaf.Observe(0, 44, t0) && !deaf.Observe(0, 44, t0.AddSeconds(50)), "rx deaf: not before 60 s");
+        Check(deaf.Observe(0, 44, t0.AddSeconds(60)) && deaf.Deaf, "#403: no frame in 60 s and in a whole scan");
+        Check(!deaf.Observe(0, 44, t0.AddSeconds(70)) && deaf.Deaf, "rx deaf: said once");
+        Check(deaf.Observe(3, 44, t0.AddSeconds(80)) && !deaf.Deaf, "rx deaf: cleared by the first frame");
+        deaf.Reset();
+        Check(!deaf.Observe(0, 44, t0) && !deaf.Observe(0, 44, t0.AddMinutes(5)), "rx deaf: a quiet 5 GHz channel without a scan is not enough");
+        deaf.Reset();
+        Check(!deaf.Observe(0, 6, t0) && deaf.Observe(0, 6, t0.AddSeconds(60)), "rx deaf: silence on channel 6 is enough (on demand never scans)");
+        Check(Supervisor.OffBus("the radio exited during bring-up: the card stopped answering on PCIe (every register reads 0xffffffff)"),
+              "#338: a card off the PCIe bus is recognized in the start failure");
+        Check(!Supervisor.OffBus("timeout waiting for driver own (LPCTL=0x00000004 WFSYS_RST=0x00000000)") && !Supervisor.OffBus(""),
+              "#338: other start failures keep their retries");
+
         var profile = CardCatalog.MatchActive(@"PCI\VEN_14C3&DEV_7925")!;
         var native = new Card.Info(@"PCI\MT7925\A", profile.HardwareId, "mtkwl6ex", @"C:\Windows\INF\oem42.inf",
                                    profile, "OEM", Started: true);
@@ -82,6 +126,35 @@ static class ModeTransitionSelfTest
         launchedMove?.Invoke();
         Check(launchedMove is not null && channelConfig.PeerChannel == 149 && automaticMoveLogs == 1,
               "a launched automatic move learns its channel and logs it once");
+
+        // #227: clicking the mode that is already running must not stop the radio, but
+        // everything that is not "the radio works in that mode" still has to run: the
+        // way back after "the radio keeps failing", a pending fallback, a held retry.
+        bool Noop(NetMode requested, NetMode configured = NetMode.Concurrent, NetMode effective = NetMode.Concurrent,
+                  Supervisor.RadioState state = Supervisor.RadioState.On, bool wanted = true, bool userOff = false,
+                  string fallback = "", bool hold = false, int unsupported = 0) =>
+            Supervisor.ModeSelectionNoop(requested, configured, effective, state, wanted, userOff, fallback, hold, unsupported);
+        Check(Noop(NetMode.Concurrent), "re-selecting the running mode leaves the radio alone");
+        Check(!Noop(NetMode.Off) && !Noop(NetMode.OnDemand), "choosing another mode always runs the transition");
+        Check(!Noop(NetMode.Concurrent, state: Supervisor.RadioState.Error),
+              "#153: a radio that gave the card back after repeated failures retries when its mode is chosen again");
+        Check(!Noop(NetMode.Concurrent, state: Supervisor.RadioState.Off),
+              "an On-Demand radio that handed the card back is started again");
+        Check(!Noop(NetMode.Concurrent, state: Supervisor.RadioState.Starting),
+              "a radio that is still coming up goes through the start path, which skips it there");
+        Check(!Noop(NetMode.Concurrent, wanted: false) && !Noop(NetMode.Concurrent, userOff: true),
+              "a radio nobody wants, or that the user turned off, still needs the call");
+        Check(!Noop(NetMode.Concurrent, fallback: "24ghz-only") && !Noop(NetMode.Concurrent, hold: true) &&
+              !Noop(NetMode.Concurrent, unsupported: 2),
+              "a pending fallback, a held firmware retry or unsupported networks are retried");
+        Check(!Noop(NetMode.Concurrent, configured: NetMode.OnDemand) &&
+              !Noop(NetMode.Concurrent, effective: NetMode.OnDemand),
+              "a stored mode or an effective fallback that differs from the request is not a no-op");
+
+        Check(Supervisor.KeepUserWifiOff(NetMode.Concurrent, true) && !Supervisor.KeepUserWifiOff(NetMode.Concurrent, false),
+              "a Wi-Fi disconnect in nekodrop stays while Concurrent mode is selected again");
+        Check(!Supervisor.KeepUserWifiOff(NetMode.OnDemand, true) && !Supervisor.KeepUserWifiOff(NetMode.Off, true),
+              "#334: switching to On-Demand or Off forgets it, so hand-backs reconnect Windows' Wi-Fi");
 
         var off = Supervisor.RadioState.Off;
         Check(Supervisor.CanSkipModeStop(false, false, true, off, true), "idle native Off/OnDemand is immediate");
@@ -169,6 +242,26 @@ static class ModeTransitionSelfTest
         Check(Supervisor.NormalizeRadioLine("[+031.062s] radio: client gone") == "client gone" &&
               Supervisor.NormalizeRadioLine("[+031.077s] radio: client connected (shm=0)") == "client connected (shm=0)",
               "the existing MT7925 radio pipe messages work without a new executable");
+        Check(Supervisor.ParseClientAttachment("client connected (shm=1)") == true &&
+              Supervisor.ParseClientAttachment("client connected") == true &&
+              Supervisor.ParseClientAttachment("awdld client connected") == true &&
+              Supervisor.ParseClientAttachment("client gone") == false &&
+              Supervisor.ParseClientAttachment("awdld client disconnected") == false &&
+              Supervisor.ParseClientAttachment("ready on channel 149") is null,
+              "client attachment parser handles Intel, MediaTek and Realtek log formats");
+        Check(Supervisor.ParseAwdlCount("rx: 120 frames, 15 AWDL action frames, 4 addressed to us") == 15 &&
+              Supervisor.ParseAwdlCount("rx: 88 frames, 9 awdl, 2 addressed to us (0% repeats); tx: 10 sent") == 9 &&
+              Supervisor.ParseAwdlCount("rx: 42 frames, 7 awdl, 0 addressed to us, 0 our own echoes") == 7 &&
+              Supervisor.ParseAwdlCount("rx: 50 frames (1 self, 12 AWDL action, 3 data, 1 addressed to us)") == 12 &&
+              Supervisor.ParseAwdlCount("rx: 5 frames, 0 addressed to us") is null,
+              "AWDL RX telemetry parser handles both uppercase AWDL and MediaTek lowercase awdl,");
+        Check(StationTap.IsKnownName("nekodrop") && StationTap.IsKnownName("NEKODROP-TAP") &&
+              StationTap.IsKnownName("nekodrop-tap-backup") && !StationTap.IsKnownName("Ethernet"),
+              "StationTap recognizes all station adapter aliases");
+        Check(CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_7961", "mt7922") is { Capabilities.SupportsConcurrentWifi: false } &&
+              CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_0608", "mt7922") is { Capabilities.SupportsConcurrentWifi: false } &&
+              CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_7922", "mt7922") is { Capabilities.SupportsConcurrentWifi: true },
+              "manual mt7922 selection preserves OnDemand safety guard on MT7921 chips");
         Check(StationTap.RoutableIpv4(System.Net.IPAddress.Parse("192.168.10.5")) &&
               !new[] { "169.254.1.9", "0.0.0.0", "127.0.0.1", "fe80::8" }
                   .Select(System.Net.IPAddress.Parse).Any(StationTap.RoutableIpv4),

@@ -9,6 +9,7 @@
 # The package: beside this script when installed, else the build output.
 param([string]$Package = $(if (Test-Path (Join-Path $PSScriptRoot 'nekodrop-wlan.inf')) { $PSScriptRoot }
                           else { Join-Path (Split-Path $PSScriptRoot -Parent) 'build\kdriver\package' }))
+throw 'System deployment is unavailable in the AuroraDrop 1.1.0 source release.'
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $state = Join-Path $env:ProgramData 'nekodrop'

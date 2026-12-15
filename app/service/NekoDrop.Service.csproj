@@ -5,13 +5,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NekoDropService</AssemblyName>
     <RootNamespace>NekoDrop.Service</RootNamespace>
-    <Version>1.0.2</Version>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
-    <FileVersion>1.0.2.0</FileVersion>
-    <InformationalVersion>1.0.2</InformationalVersion>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+    <InformationalVersion>1.1.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>AuroraDrop</Product>
-    <Description>AuroraDrop — Aurora Harmony — NekoDrop communication service</Description>
+    <Description>AuroraDrop — NekoDrop communication service</Description>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -27,4 +27,5 @@
          Microsoft.Win32.SystemEvents); the shared runtime folder needs the same copies. -->
     <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
   </ItemGroup>
+  <ItemGroup><Compile Remove="RadioBackends.cs" /></ItemGroup>
 </Project>

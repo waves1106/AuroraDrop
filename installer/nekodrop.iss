@@ -1,29 +1,36 @@
-﻿; nekodrop setup (Inno Setup 7.1.1). Built by scripts\build-installer.ps1 from build\stage.
+﻿#error AuroraDrop 1.1.0 is source-only. This template is retained for review.
+; nekodrop setup (Inno Setup 7.1.1). Built by scripts\build-installer.ps1 from build\stage.
 ; One exe installs everything: the client and service (self-contained, no .NET
 ; needed), the user-mode radio, awdld + Wintun, the AirDrop engine with its own
 ; Python, the register-proxy driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "2.6.0"
+#define AppVersion "1.1.0"
 
 [Setup]
 SetupArchitecture=x64
 SetupLogging=yes
 UsePreviousAppDir=no
-AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}
-AppName=nekodrop
+DisableDirPage=no
+AppId={{AB3B5808-BC3D-40BC-9492-497A9A141A04}
+AppName=AuroraDrop
 AppVersion={#AppVersion}
-AppPublisher=nekodrop project
-DefaultDirName={autopf}\nekodrop
+AppVerName=AuroraDrop {#AppVersion}
+VersionInfoVersion=1.1.0.0
+VersionInfoProductVersion=1.1.0.0
+VersionInfoProductTextVersion=1.1.0
+VersionInfoTextVersion=1.1.0
+AppPublisher=AuroraDrop - Based on nekodrop
+DefaultDirName={autopf}\AuroraDrop
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
-OutputBaseFilename=nekodrop-{#AppVersion}-setup
+OutputBaseFilename=AuroraDrop-v{#AppVersion}-Setup-x64
 OutputDir=..\build
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-SetupIconFile=../app/assets/nekodrop.ico
+SetupIconFile=../app/assets/auroradrop.ico
 UninstallDisplayIcon={app}\nekodrop.exe
 CloseApplications=no
 ; [Run] starts the new version in the chosen mode; do not let Setup restart
@@ -31,53 +38,53 @@ CloseApplications=no
 RestartApplications=no
 
 [Languages]
-Name: "zh"; MessagesFile: "ChineseSimplified.isl"
+Name: "zh"; MessagesFile: "../installer/ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
-Name: "zht"; MessagesFile: "ChineseTraditional.isl"
+Name: "zht"; MessagesFile: "../installer/ChineseTraditional.isl"
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [CustomMessages]
-ServiceDisabled=nekodrop was updated. AirDrop is paused because its Windows service is disabled.%n%nTo use it again, set nekodrop AirDrop to Automatic and start it in Windows Services.
-zh.ServiceDisabled=nekodrop 已更新。Windows 服务仍处于禁用状态，AirDrop 暂停使用。%n%n如需恢复，请在 Windows「服务」中把 nekodrop AirDrop 的启动类型改为「自动」并启动。
-zht.ServiceDisabled=nekodrop 已更新。Windows 服務仍處於停用狀態，AirDrop 暫停使用。%n%n如需恢復，請在 Windows「服務」中把 nekodrop AirDrop 的啟動類型改為「自動」並啟動。
-zh.Installing=正在安装驱动、TAP 网卡、防火墙规则和 nekodrop 服务（约需 1 分钟）…
-en.Installing=Installing the driver, TAP adapter, firewall rules and the nekodrop service (about a minute)…
-zh.Failed=nekodrop 的系统组件没有装好：%n%n%1%n%n完整日志：%2
-en.Failed=nekodrop's system parts did not install:%n%n%1%n%nFull log: %2
-zh.StartNow=启动 nekodrop
-en.StartNow=Start nekodrop
+ServiceDisabled=AuroraDrop was updated. AirDrop is paused because its Windows service is disabled.%n%nTo use it again, set nekodrop AirDrop to Automatic and start it in Windows Services.
+zh.ServiceDisabled=AuroraDrop 已更新。Windows 服务仍处于禁用状态，AirDrop 暂停使用。%n%n如需恢复，请在 Windows「服务」中把 nekodrop AirDrop 的启动类型改为「自动」并启动。
+zht.ServiceDisabled=AuroraDrop 已更新。Windows 服務仍處於停用狀態，AirDrop 暫停使用。%n%n如需恢復，請在 Windows「服務」中把 nekodrop AirDrop 的啟動類型改為「自動」並啟動。
+zh.Installing=正在安装驱动、TAP 网卡、防火墙规则和 AuroraDrop 服务（约需 1 分钟）…
+en.Installing=Installing the driver, TAP adapter, firewall rules and the AuroraDrop service (about a minute)…
+zh.Failed=AuroraDrop 的系统组件没有装好：%n%n%1%n%n完整日志：%2
+en.Failed=AuroraDrop's system parts did not install:%n%n%1%n%nFull log: %2
+zh.StartNow=启动 AuroraDrop
+en.StartNow=Start AuroraDrop
 zh.Desktop=创建桌面快捷方式
 en.Desktop=Create a desktop shortcut
 zh.ClashEgress=TUN 模式下自动选择 Clash 出站网卡（需要时启用）
-en.ClashEgress=Follow nekodrop Wi-Fi in Clash clients (optional for TUN)
-zht.Installing=正在安裝驅動程式、TAP 網路介面、防火牆規則及 nekodrop 服務（約需 1 分鐘）…
-zht.Failed=無法安裝 nekodrop 的系統元件：%n%n%1%n%n完整記錄：%2
-zht.StartNow=啟動 nekodrop
+en.ClashEgress=Follow AuroraDrop Wi-Fi in Clash clients (optional for TUN)
+zht.Installing=正在安裝驅動程式、TAP 網路介面、防火牆規則及 AuroraDrop 服務（約需 1 分鐘）…
+zht.Failed=無法安裝 AuroraDrop 的系統元件：%n%n%1%n%n完整記錄：%2
+zht.StartNow=啟動 AuroraDrop
 zht.Desktop=建立桌面捷徑
 zht.ClashEgress=TUN 模式下自動選擇 Clash 出站網路介面（需要時啟用）
-fr.Installing=Installation du pilote, de l’adaptateur TAP, des règles du pare-feu et du service nekodrop (environ une minute)…
-fr.Failed=Impossible d’installer les composants système de nekodrop :%n%n%1%n%nJournal complet : %2
-fr.StartNow=Lancer nekodrop
+fr.Installing=Installation du pilote, de l’adaptateur TAP, des règles du pare-feu et du service AuroraDrop (environ une minute)…
+fr.Failed=Impossible d’installer les composants système de AuroraDrop :%n%n%1%n%nJournal complet : %2
+fr.StartNow=Lancer AuroraDrop
 fr.Desktop=Créer un raccourci sur le bureau
-fr.ClashEgress=Suivre le Wi-Fi de nekodrop dans Clash (option pour TUN)
-es.Installing=Instalando el controlador, el adaptador TAP, las reglas del firewall y el servicio de nekodrop (aprox. un minuto)…
-es.Failed=No se pudieron instalar los componentes del sistema de nekodrop:%n%n%1%n%nRegistro completo: %2
-es.StartNow=Iniciar nekodrop
+fr.ClashEgress=Suivre le Wi-Fi de AuroraDrop dans Clash (option pour TUN)
+es.Installing=Instalando el controlador, el adaptador TAP, las reglas del firewall y el servicio de AuroraDrop (aprox. un minuto)…
+es.Failed=No se pudieron instalar los componentes del sistema de AuroraDrop:%n%n%1%n%nRegistro completo: %2
+es.StartNow=Iniciar AuroraDrop
 es.Desktop=Crear un acceso directo en el escritorio
-es.ClashEgress=Seguir el Wi-Fi de nekodrop en Clash (opcional para TUN)
-ko.Installing=드라이버, TAP 어댑터, 방화벽 규칙 및 nekodrop 서비스를 설치하는 중입니다(약 1분 소요)…
-ko.Failed=nekodrop 시스템 구성 요소를 설치하지 못했습니다.%n%n%1%n%n전체 로그: %2
-ko.StartNow=nekodrop 실행
+es.ClashEgress=Seguir el Wi-Fi de AuroraDrop en Clash (opcional para TUN)
+ko.Installing=드라이버, TAP 어댑터, 방화벽 규칙 및 AuroraDrop 서비스를 설치하는 중입니다(약 1분 소요)…
+ko.Failed=AuroraDrop 시스템 구성 요소를 설치하지 못했습니다.%n%n%1%n%n전체 로그: %2
+ko.StartNow=AuroraDrop 실행
 ko.Desktop=바탕 화면 바로 가기 만들기
-ko.ClashEgress=Clash에서 nekodrop Wi-Fi 자동 선택 (TUN 사용 시 선택 사항)
-ja.Installing=ドライバー、TAP アダプター、ファイアウォール規則、nekodrop サービスをインストールしています（約 1 分）…
-ja.Failed=nekodrop のシステムコンポーネントをインストールできませんでした。%n%n%1%n%n完全なログ：%2
-ja.StartNow=nekodrop を起動
+ko.ClashEgress=Clash에서 AuroraDrop Wi-Fi 자동 선택 (TUN 사용 시 선택 사항)
+ja.Installing=ドライバー、TAP アダプター、ファイアウォール規則、AuroraDrop サービスをインストールしています（約 1 分）…
+ja.Failed=AuroraDrop のシステムコンポーネントをインストールできませんでした。%n%n%1%n%n完全なログ：%2
+ja.StartNow=AuroraDrop を起動
 ja.Desktop=デスクトップにショートカットを作成
-ja.ClashEgress=Clash で nekodrop の Wi-Fi に追従（TUN 利用時のオプション）
+ja.ClashEgress=Clash で AuroraDrop の Wi-Fi に追従（TUN 利用時のオプション）
 
 [Tasks]
 Name: "desktop"; Description: "{cm:Desktop}"; Flags: unchecked
@@ -93,14 +100,14 @@ Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Excludes: "native-t
 
 [Icons]
 ; The AppUserModelID lets Windows show nekodrop's notifications under its own name.
-Name: "{autoprograms}\nekodrop"; Filename: "{app}\nekodrop.exe"; AppUserModelID: "nekodrop.app"
-Name: "{autodesktop}\nekodrop"; Filename: "{app}\nekodrop.exe"; AppUserModelID: "nekodrop.app"; Tasks: desktop
+Name: "{autoprograms}\AuroraDrop"; Filename: "{app}\nekodrop.exe"; AppUserModelID: "nekodrop.app"
+Name: "{autodesktop}\AuroraDrop"; Filename: "{app}\nekodrop.exe"; AppUserModelID: "nekodrop.app"; Tasks: desktop
 ; One-click rollback: gives the Wi-Fi card back to Intel's driver (restore.ps1).
-Name: "{autoprograms}\nekodrop - restore Windows Wi-Fi"; Filename: "{app}\restore.cmd"; IconFilename: "{sys}\netshell.dll"; IconIndex: 0
+Name: "{autoprograms}\AuroraDrop - restore Windows Wi-Fi"; Filename: "{app}\restore.cmd"; IconFilename: "{sys}\netshell.dll"; IconIndex: 0
 ; Diagnostic report for bug reports: logs and system details, redacted (report.ps1).
-Name: "{autoprograms}\nekodrop - diagnostic report"; Filename: "{app}\report.cmd"; IconFilename: "{sys}\imageres.dll"; IconIndex: 76
-Name: "{autoprograms}\nekodrop - enable Clash TUN switching"; Filename: "{app}\nekodrop-flclash-link.exe"; Parameters: "--enable"
-Name: "{autoprograms}\nekodrop - disable Clash TUN switching"; Filename: "{app}\nekodrop-flclash-link.exe"; Parameters: "--disable"
+Name: "{autoprograms}\AuroraDrop - diagnostic report"; Filename: "{app}\report.cmd"; IconFilename: "{sys}\imageres.dll"; IconIndex: 76
+Name: "{autoprograms}\AuroraDrop - enable Clash TUN switching"; Filename: "{app}\nekodrop-flclash-link.exe"; Parameters: "--enable"
+Name: "{autoprograms}\AuroraDrop - disable Clash TUN switching"; Filename: "{app}\nekodrop-flclash-link.exe"; Parameters: "--disable"
 
 [Run]
 ; Started as the signed-in user: the first start registers the Explorer
@@ -130,7 +137,7 @@ begin
       Result := True;
 end;
 
-#include "native-lifecycle.iss"
+#include "../installer/native-lifecycle.iss"
 
 function ShouldLaunchClient: Boolean;
 begin

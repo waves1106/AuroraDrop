@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 if(Test-Path -LiteralPath $OutDir){throw 'Use a new test output directory'}
 [void][IO.Directory]::CreateDirectory($OutDir)
 $checks=@()
-foreach($flag in @('--symphony-selftest','--aurora-selftest','--localization-selftest','--wifi-portal-selftest','--quick-mode-selftest','--device-roster-selftest','--quickshare-selftest')) {
+foreach($flag in @('--symphony-selftest','--aurora-selftest','--localization-selftest','--wifi-portal-selftest','--quick-mode-selftest','--device-roster-selftest','--quickshare-selftest','--protocol-host-selftest','--modules-selftest','--relay-selftest','--update-selftest','--drag-float-selftest')) {
   $arguments=@($flag);if($flag -eq '--symphony-selftest'){$arguments+=@('--output',"$OutDir/symphony")}
   $p=Start-Process -FilePath $Client -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
   if($p.ExitCode){throw "$flag failed: $($p.ExitCode)"}

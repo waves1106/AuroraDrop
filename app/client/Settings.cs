@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NekoDrop;
 
@@ -8,8 +9,29 @@ namespace NekoDrop;
 public sealed class Settings
 {
     public string DeviceName { get; set; } = Environment.MachineName;
-    public string SaveFolder { get; set; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "nekodrop");
+    [JsonIgnore]
+    public string SaveFolder
+    {
+        get => CustomSaveFolder ?? ReceiveFolders.Default;
+        set => CustomSaveFolder = value;
+    }
+
+    // An absent override follows the Windows Downloads folder on each launch.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CustomSaveFolder { get; set; }
+
+    // Older versions persisted SaveFolder even when the user kept the default.
+    [JsonInclude, JsonPropertyName(nameof(SaveFolder))]
+    internal string? LegacySaveFolder
+    {
+        set
+        {
+            if (!string.IsNullOrWhiteSpace(value) &&
+                !string.Equals(value, ReceiveFolders.LegacyDefault, StringComparison.OrdinalIgnoreCase))
+                CustomSaveFolder ??= value;
+        }
+    }
+
     /// <summary>Ask before storing what someone sends (false when AutoAcceptMode == "everyone").</summary>
     public bool Ask { get; set; } = true;
     /// <summary>Auto-accept incoming transfers: "off" (ask), "contacts" (Apple ID contacts / own devices), or "everyone".</summary>
@@ -18,6 +40,8 @@ public sealed class Settings
     public string MediaFormat { get; set; } = "compatible";
     /// <summary>When a .heic/.heif photo (e.g. Live Photo or original format) arrives, save a sibling .jpg copy.</summary>
     public bool AutoConvertHeic { get; set; } = true;
+    /// <summary>Automatically copy received plain-text AirDrop batches to the clipboard. Off by default.</summary>
+    public bool AutoCopyReceivedText { get; set; } = false;
     /// <summary>Senders accepted without asking, by the name and model they give.</summary>
     public List<string> AlwaysAccept { get; set; } = [];
     /// <summary>The last senders that asked ("name|model", newest first), offered by Settings' Add (#45).</summary>
@@ -37,6 +61,14 @@ public sealed class Settings
     public bool DeleteInstallerAfterInstall { get; set; } = true;
     /// <summary>After a successful update: "window" (show the main panel) or "background" (tray only).</summary>
     public string UpdateLaunch { get; set; } = "window";
+    /// <summary>
+    /// Where the installer is fetched from: "auto" (github.com first, then each
+    /// mirror in Updater.Mirrors), "github" (github.com only), or one of
+    /// Updater.Mirrors (that mirror only). The SHA-256 still comes from GitHub's
+    /// release metadata, so a mirror only carries bytes; it cannot change the
+    /// build that gets installed.
+    /// </summary>
+    public string UpdateSource { get; set; } = "auto";
     /// <summary>This PC's icon on the radar: "auto" (a laptop when there is a battery), "desktop" or "laptop".</summary>
     public string HubIcon { get; set; } = "auto";
     /// <summary>
@@ -50,6 +82,27 @@ public sealed class Settings
     public string HotkeyKeys { get; set; } = NekoDrop.Hotkey.Default;
     /// <summary>Show live transfer speed (MB/s or KB/s) next to send and receive progress.</summary>
     public bool ShowTransferSpeed { get; set; } = true;
+    /// <summary>Show a floating drop window at the screen edge while dragging files or web links, for sending to one or more devices.</summary>
+    public bool DragFloatWindow { get; set; } = true;
+    /// <summary>Default dock edge ("right", "left", "top", "bottom") or "custom" when dragged to a free position.</summary>
+    public string DragFloatDock { get; set; } = "right";
+    /// <summary>Saved position ratio (0..1) along a preset dock edge; negative uses that edge's default anchor.</summary>
+    public double DragFloatAnchor { get; set; } = -1;
+    /// <summary>Saved free X position ratio (0..1 of usable horizontal travel) when DragFloatDock == "custom"; negative uses the preset edge.</summary>
+    public double DragFloatX { get; set; } = -1;
+    /// <summary>Saved free Y position ratio (0..1 of usable vertical travel) when DragFloatDock == "custom"; negative uses the preset edge.</summary>
+    public double DragFloatY { get; set; } = -1;
+    /// <summary>Remember whether the drag floating window is pinned on top across sessions.</summary>
+    public bool DragFloatPinned { get; set; }
+    /// <summary>Show the Finder-style AirDrop window instead of the panel (Settings → General).</summary>
+    public bool FinderLook { get; set; }
+    /// <summary>The last Finder placement. A zero size means no placement has been saved.</summary>
+    public double FinderLeft { get; set; } = -1;
+    public double FinderTop { get; set; } = -1;
+    public double FinderWidth { get; set; }
+    public double FinderHeight { get; set; }
+    /// <summary>Fixed default send targets (serialized DefaultTarget entries); empty disables auto-send.</summary>
+    public List<string> DefaultDevices { get; set; } = [];
     /// <summary>Experimental: use the Apple ID identity (AppleId) at all. Off, the engine stays anonymous (Everyone).</summary>
     public bool AppleIdOn { get; set; }
     /// <summary>
@@ -69,6 +122,9 @@ public sealed class Settings
     /// "colourful", Windows' accent with each state in its own colour.
     /// </summary>
     public string Accent { get; set; } = "";
+    public string Appearance { get; set; } = "system";
+    public bool SolidControls { get; set; }
+    public bool ReduceMotion { get; set; }
     /// <summary>Experimental: enable Mutual Transmission Alliance (Android Share v2 LAN).</summary>
     public bool MtaOn { get; set; }
     /// <summary>Experimental LocalSend (protocol v2) on the local network; off by default.</summary>
@@ -85,6 +141,22 @@ public sealed class Settings
     /// </summary>
     public bool RelayOn { get; set; }
     public List<RelayRuleData> RelayRules { get; set; } = [];
+    /// <summary>Installed third-party plugins the user turned off in the plugin store.</summary>
+    public List<string> PluginsApproved { get; set; } = [];
+    public List<string> PluginsOff { get; set; } = [];
+    /// <summary>
+    /// Clash TUN switching beyond modules.json: "auto" (nekodrop turned it on when it saw
+    /// a Clash TUN adapter), "off" (the user removed it; never turn it on again) or "".
+    /// </summary>
+    public string ClashLink { get; set; } = ClashTun.Off;
+    /// <summary>
+    /// Only read once: 2.7.4 kept the modules' own settings here. They now live in
+    /// one file per module (ModuleSettings.cs) and this is emptied on first load.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, Dictionary<string, string>>? PluginSettings { get; set; }
+    /// <summary>Module sources the user added to the store ("owner/repo" on GitHub), not reviewed.</summary>
+    public List<string> StoreSources { get; set; } = [];
     /// <summary>When relaying files between phones, also keep a copy in SaveFolder on this PC.</summary>
     public bool MtaRelayKeepLocal { get; set; }
     /// <summary>A version the user chose to skip.</summary>
@@ -94,26 +166,47 @@ public sealed class Settings
     static string FilePath => Path.Combine(Folder, "settings.json");
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
-    public static Settings Load()
+    [JsonExtensionData] public Dictionary<string, JsonElement>? ExtraFields { get; set; }
+    [JsonIgnore] internal bool Unreadable { get; private set; }
+
+    public static Settings Load() => LoadFrom(FilePath, !ReadOnly);
+    internal static Settings LoadFrom(string path, bool migrate = false)
     {
+        bool unreadable = false;
         try
         {
-            if (File.Exists(FilePath))
+            if (File.Exists(path))
             {
-                var loaded = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Options) ?? new();
+                var loaded = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), Options) ?? throw new JsonException();
                 // Migrate legacy Ask == false to AutoAcceptMode == "everyone".
                 if (!loaded.Ask && loaded.AutoAcceptMode == "off") loaded.AutoAcceptMode = "everyone";
                 loaded.Ask = loaded.AutoAcceptMode != "everyone";
+                Modules.Apply(loaded);
+                if (migrate && path == FilePath && !ReadOnly && ModuleSettings.Migrate(loaded)) loaded.Save();
                 return loaded;
             }
         }
-        catch (Exception) { }
-        return new();
+        catch (Exception) { unreadable = true; }
+        var fresh = new Settings { Unreadable = unreadable };
+        Modules.Apply(fresh);
+        return fresh;
     }
+
+    /// <summary>Set by --snapshot and other offline renders: they change settings to draw a window and must not keep them.</summary>
+    internal static bool ReadOnly { get; set; }
+
+    static readonly object SaveLock = new();
 
     public void Save()
     {
-        Directory.CreateDirectory(Folder);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+        if (ReadOnly || Unreadable) return;
+        var json = JsonSerializer.Serialize(this, Options);
+        lock (SaveLock)
+        {
+            Directory.CreateDirectory(Folder);
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, FilePath, true);
+        }
     }
 }

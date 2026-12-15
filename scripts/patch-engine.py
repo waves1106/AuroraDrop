@@ -781,7 +781,7 @@ if '_own_address' not in text:
 # own announcements never went out and no iPhone listed it.  A few failed sends
 # in a row now reopen the socket on the same interface (at most every 10 s).
 text = mdns.read_text(encoding='utf-8')
-if 'def _reopen_after_failures(' not in text:
+if 'def _reopen_after_failures(' not in text and 'def _mdns_link_failure(' not in text:
     reopen_pairs = [
         (
             'class Announcer:\n',
@@ -839,6 +839,163 @@ if 'def _reopen_after_failures(' not in text:
         text = text.replace(old, new, 1)
     mdns.write_text(text, encoding='utf-8')
     print('mdns.py: reopen the socket after repeated send failures')
+
+# #431: the interface can become unusable before a link-down notification
+# arrives. Back off both sockets (not just reopen attempts) and stop probing
+# the old peers until the socket can send or receive on that interface again.
+text = mdns.read_text(encoding='utf-8')
+if 'def _mdns_link_failure(' not in text:
+    start = text.index('REOPEN_AFTER_FAILURES = 3\n')
+    end = text.index('class Announcer:\n', start)
+    text = text[:start] + '''MDNS_LINK_ERRORS = (10049, 10050, 10051, 10065)
+MDNS_RETRY_MAX_S = 8.0
+
+
+def _mdns_link_failure(owner, error, *, already_retrying=False):
+    if not already_retrying and getattr(error, 'winerror', None) not in MDNS_LINK_ERRORS:
+        return False
+    previous = getattr(owner, '_mdns_retry_delay', 0.0)
+    delay = min(previous * 2 if previous else 1.0, MDNS_RETRY_MAX_S)
+    owner._mdns_retry_delay = delay
+    owner._mdns_retry_at = time.monotonic() + delay
+    if not previous:
+        logging.warning('mdns: interface %d unavailable; pausing discovery: %s',
+                        owner.interface_index, error)
+    return True
+
+
+def _mdns_link_works(owner):
+    if getattr(owner, '_mdns_retry_delay', 0.0):
+        logging.info('mdns: interface %d is responding again', owner.interface_index)
+        owner._mdns_retry_delay = 0.0
+        owner._mdns_retry_at = None
+
+
+def _mdns_retry_socket(owner, timeout, wait):
+    due = getattr(owner, '_mdns_retry_at', None)
+    if due is None:
+        return True
+    remaining = due - time.monotonic()
+    if remaining > 0:
+        wait(min(remaining, QUERY_PERIOD_S))
+        return False
+    fresh = None
+    try:
+        fresh = open_socket(owner.interface_index)
+        fresh.settimeout(timeout)
+    except OSError as error:
+        if fresh is not None:
+            fresh.close()
+        _mdns_link_failure(owner, error, already_retrying=True)
+        return False
+    old, owner.sock = owner.sock, fresh
+    old.close()
+    # Keep the accumulated delay until IO succeeds; merely opening a socket
+    # does not mean this interface has a usable route.
+    owner._mdns_retry_at = None
+    return True
+
+
+''' + text[end:]
+    mdns_backoff_pairs = [
+        (
+            '    def poll(self):\n',
+            '    @property\n'
+            '    def link_faulted(self):\n'
+            "        return bool(getattr(self, '_mdns_retry_delay', 0.0))\n\n"
+            '    def poll(self):\n',
+        ),
+        (
+            '        if time.monotonic() - self._last_asked >= QUERY_PERIOD_S:\n',
+            '        if not _mdns_retry_socket(self, QUERY_PERIOD_S, time.sleep):\n'
+            '            return {}\n'
+            '        if time.monotonic() - self._last_asked >= QUERY_PERIOD_S:\n',
+        ),
+        (
+            "                self._send_failures = 0\n"
+            "            except OSError as error:\n"
+            "                logging.warning('mdns: query failed: %s', error)\n"
+            '                _reopen_after_failures(self, error, QUERY_PERIOD_S)\n',
+            '                _mdns_link_works(self)\n'
+            '            except OSError as error:\n'
+            '                if _mdns_link_failure(self, error):\n'
+            '                    return {}\n'
+            "                logging.warning('mdns: query failed: %s', error)\n",
+        ),
+        (
+            "        except OSError as error:\n"
+            "            logging.warning('mdns: receive failed: %s', error)\n"
+            "            time.sleep(MIN_REPLY_GAP_S)\n"
+            "            return self.instances.located()\n",
+            "        except OSError as error:\n"
+            "            if _mdns_link_failure(self, error):\n"
+            "                return {}\n"
+            "            logging.warning('mdns: receive failed: %s', error)\n"
+            "            time.sleep(MIN_REPLY_GAP_S)\n"
+            "            return self.instances.located()\n",
+        ),
+        (
+            "            self.heard += bool(response_records(packet))\n",
+            "            _mdns_link_works(self)\n"
+            "            self.heard += bool(response_records(packet))\n",
+        ),
+        (
+            '        try:\n'
+            '            self.sock.sendto(packet, target)\n'
+            '            self._send_failures = 0\n'
+            '        except OSError as error:\n'
+            "            logging.warning('mdns: send failed: %s', error)\n"
+            '            _reopen_after_failures(self, error, ANNOUNCE_PERIOD_S)\n',
+            "        if getattr(self, '_mdns_retry_at', None) is not None:\n"
+            '            return\n'
+            '        try:\n'
+            '            self.sock.sendto(packet, target)\n'
+            '            _mdns_link_works(self)\n'
+            '        except OSError as error:\n'
+            '            if not self.stopping.is_set() and not _mdns_link_failure(self, error):\n'
+            "                logging.warning('mdns: send failed: %s', error)\n",
+        ),
+        (
+            "        except OSError as error:\n"
+            '            if not self.stopping.is_set():\n'
+            "                logging.warning('mdns: receive failed: %s', error)\n"
+            "                time.sleep(MIN_REPLY_GAP_S)\n"
+            "            return False\n",
+            "        except OSError as error:\n"
+            "            if not self.stopping.is_set() and not _mdns_link_failure(self, error):\n"
+            "                logging.warning('mdns: receive failed: %s', error)\n"
+            "                self.stopping.wait(MIN_REPLY_GAP_S)\n"
+            "            return False\n",
+        ),
+        (
+            "        names = self.service.names()\n",
+            "        _mdns_link_works(self)\n"
+            "        names = self.service.names()\n",
+        ),
+        (
+            "        while not self.stopping.is_set():\n"
+            "            now = time.monotonic()\n",
+            "        while not self.stopping.is_set():\n"
+            "            if not _mdns_retry_socket(self, ANNOUNCE_PERIOD_S, self.stopping.wait):\n"
+            "                continue\n"
+            "            now = time.monotonic()\n",
+        ),
+        (
+            "                self._send(announcement)\n"
+            "                last_announce = now\n"
+            "            asked = self._asked()\n",
+            "                self._send(announcement)\n"
+            "                last_announce = now\n"
+            "                if getattr(self, '_mdns_retry_at', None) is not None:\n"
+            "                    continue\n"
+            "            asked = self._asked()\n",
+        ),
+    ]
+    for old, new in mdns_backoff_pairs:
+        if text.count(old) != 1:
+            sys.exit(f'mdns.py interface retry: {old[:60]!r} moved; update patch-engine.py')
+        text = text.replace(old, new, 1)
+    mdns.write_text(text, encoding='utf-8')
 
 # Link sharing & media format support:
 # - Extract http(s) URLs from AirDrop Ask Items even when an app (e.g. Bilibili,
@@ -1460,6 +1617,15 @@ if 'AsyncBufferedWriter' not in text:
     receiver_path.write_text(text, encoding='utf-8')
     print('receiver.py: 4 MiB temp buffer + AsyncBufferedWriter')
 
+# A Live Photo is a folder in the archive: the folder, the still, the video and
+# metadata.plist, plus AppleDouble companions. About 80 of them in a 118-item
+# transfer passed upstream's 512 members after the whole upload had arrived (#377).
+# The byte and free-disk limits still bound what an upload can write.
+_hook('transfer.py', [
+    ('MAX_ARCHIVE_MEMBERS = 512' + NL,
+     'MAX_ARCHIVE_MEMBERS = 20000  # nekodrop: hundreds of Live Photos at once (#377)' + NL),
+], 'MAX_ARCHIVE_MEMBERS = 20000', 'large photo selections')
+
 # iPhones can omit the zero HTTP chunk after a complete DVZip upload. Apply
 # the short wait only to the first byte of the next chunk header.
 _hook('transfer.py', [
@@ -1479,6 +1645,50 @@ _hook('transfer.py', [
      '''        first = read_chunk_start(1)
         deadline.between_chunks = False
         line = first if first in (b'', b'\\n') else first + rfile.readline(MAX_CHUNK_LINE_BYTES)'''),
+    # An iPhone that has sent its whole body (a plist for /Ask) may close the
+    # connection instead of writing the closing zero chunk, and one that ends a
+    # chunk with a lone LF leaves the old two-byte read waiting. Both used to
+    # answer 400, which the phone showed as a refused transfer (#322).
+    ('''        line = first if first in (b'', b'\\n') else first + rfile.readline(MAX_CHUNK_LINE_BYTES)
+        deadline.note(len(line))
+        if not line or len(line) > MAX_CHUNK_LINE_BYTES or not line.endswith(b'\\n'):
+            raise RequestBodyError('invalid or overlong chunk-size line')''',
+     '''        if not first:
+            # An iPhone that has sent its whole body may close the connection
+            # instead of writing the closing zero chunk; those bytes are
+            # complete, and refusing them shows the transfer as refused.
+            if writer.total:
+                logging.info('chunked body ended without its closing chunk after '
+                             '%d bytes', writer.total)
+                return
+            raise RequestBodyError('invalid or overlong chunk-size line')
+        line = first if first == b'\\n' else first + rfile.readline(MAX_CHUNK_LINE_BYTES)
+        deadline.note(len(line))
+        if len(line) > MAX_CHUNK_LINE_BYTES or not line.endswith(b'\\n'):
+            raise RequestBodyError('invalid or overlong chunk-size line')'''),
+    ('''                trailers += len(line)
+                if (not line or len(line) > MAX_CHUNK_LINE_BYTES
+                        or trailers > MAX_TRAILER_BYTES):
+                    raise RequestBodyError('invalid or overlong chunk trailers')''',
+     '''                if not line:
+                    return  # closed right after the closing chunk
+                trailers += len(line)
+                if len(line) > MAX_CHUNK_LINE_BYTES or trailers > MAX_TRAILER_BYTES:
+                    raise RequestBodyError('invalid or overlong chunk trailers')'''),
+    ('''        ending = rfile.read(2)
+        deadline.note(len(ending))
+        if ending != b'\\r\\n':
+            raise RequestBodyError('chunk data missing CRLF')''',
+     '''        # One byte at a time: a sender that ends a chunk with a lone LF must not
+        # leave this waiting for a second byte until the idle timeout.
+        ending = rfile.read(1)
+        deadline.note(len(ending))
+        if ending == b'\\r':
+            more = rfile.read(1)
+            deadline.note(len(more))
+            ending += more
+        if ending not in (b'\\r\\n', b'\\n'):
+            raise RequestBodyError('chunk data missing CRLF')'''),
     ('                      deadline=None):\n    """Stream one framed request body',
      '                      deadline=None, read_chunk_start=None):\n    """Stream one framed request body'),
     ('        _read_chunked(rfile, writer, deadline)\n',
@@ -1563,10 +1773,8 @@ _hook('engine.py', [
 
 # sender.py + engine.py: keep a peer alive during active bulk sends (so a >20 s
 # upload does not falsely expire PEER_SILENCE_SECONDS mid-transfer), and
-# automatically re-pulse the BLE beacon (2.5 s stop -> fresh start) when a
-# named peer disappears while still looking — so iOS sharingd wakes its
-# _airdrop._tcp receiver again after a large transfer without locking/unlocking
-# the iPhone screen.
+# schedule one BLE re-pulse after a successful send, giving the receiver time
+# to settle before asking it to advertise AirDrop again.
 _hook('sender.py', [
     (
         'import subprocess' + NL,
@@ -1759,14 +1967,16 @@ _hook('engine.py', [
     (
         'FOLLOW_SECONDS = 15  # nekodrop: wait for a receiver that announces itself again' + NL,
         'FOLLOW_SECONDS = 15  # nekodrop: wait for a receiver that announces itself again' + NL +
-        'BEACON_REPULSE_COOLDOWN_S = 15.0  # nekodrop: min gap between BLE re-pulses' + NL,
+        'BEACON_REPULSE_COOLDOWN_S = 15.0  # nekodrop: min gap between BLE re-pulses' + NL +
+        'POST_SEND_HOLD_S = 8.0  # nekodrop: grace period for the receiver after sending' + NL,
     ),
     (
         '        self._gone_names = {}  # nekodrop: key -> name of receivers that went away' + NL,
         '        self._gone_names = {}  # nekodrop: key -> name of receivers that went away' + NL +
         '        self._beacon = None  # nekodrop: active BLE beacon for re-pulse' + NL +
         '        self._hold_until = {}  # nekodrop: key -> deadline while transfer is active' + NL +
-        '        self._last_repulse = 0.0' + NL,
+        '        self._last_repulse = 0.0' + NL +
+        '        self._post_send_repulse_at = None' + NL,
     ),
     (
         '    def peer(self, key):' + NL +
@@ -1790,12 +2000,22 @@ _hook('engine.py', [
         '        with self._lock:' + NL +
         '            self._hold_until.pop(key, None)' + NL +
         '' + NL +
-        "    def repulse_beacon(self, reason='peer_gone'):" + NL +
+        '    def repulse_beacon(self, reason=None):' + NL +
         '        now = time.monotonic()' + NL +
         '        with self._lock:' + NL +
         '            beacon = self._beacon' + NL +
-        '            if not beacon or not beacon.on or now - self._last_repulse < BEACON_REPULSE_COOLDOWN_S:' + NL +
+        '            if not beacon or not beacon.on:' + NL +
         '                return False' + NL +
+        "            if reason == 'post_send':" + NL +
+        '                self._post_send_repulse_at = now + POST_SEND_HOLD_S' + NL +
+        '                return False' + NL +
+        '            if reason is None and (self._post_send_repulse_at is None or now < self._post_send_repulse_at):' + NL +
+        '                return False' + NL +
+        '            if now - self._last_repulse < BEACON_REPULSE_COOLDOWN_S:' + NL +
+        '                return False' + NL +
+        '            if reason is None:' + NL +
+        "                reason = 'post_send'" + NL +
+        '                self._post_send_repulse_at = None' + NL +
         '            self._last_repulse = now' + NL +
         '        if beacon.repulse():' + NL +
         "            logging.info('Bluetooth beacon re-pulsed (%s)', reason)" + NL +
@@ -1818,9 +2038,12 @@ _hook('engine.py', [
         '                        browser.poll()' + NL +
         '                        self._reconcile(browser.instances.devices(PEER_SILENCE_SECONDS),' + NL +
         '                                        scope, stop)' + NL +
+        '                        if not stop.is_set():' + NL +
+        '                            self.repulse_beacon()' + NL +
         '                finally:' + NL +
         '                    with self._lock:' + NL +
-        '                        self._beacon = None' + NL,
+        '                        self._beacon = None' + NL +
+        '                        self._post_send_repulse_at = None' + NL,
     ),
     (
         '    def _reconcile(self, located, scope, stop):' + NL +
@@ -1982,7 +2205,7 @@ _hook('engine.py', [
         '                            detail=str(error) or type(error).__name__)' + NL +
         '        finally:' + NL +
         '            if sent_ok:' + NL +
-        '                self.looking.keep_alive(watch.peer_key, 8.0)' + NL +
+        '                self.looking.keep_alive(watch.peer_key, POST_SEND_HOLD_S)' + NL +
         '            else:' + NL +
         '                self.looking.release_hold(watch.peer_key)' + NL +
         '            with self._lock:' + NL +
@@ -2379,3 +2602,89 @@ _hook('engine.py', [
         '                               self.scope, urls=urls or None)' + NL,
     ),
 ], 'sender.deliver_urls(', 'native AirDrop URL sending')
+
+text = engine.read_text(encoding='utf-8')
+if "getattr(browser, 'link_faulted', False)" not in text:
+    old = '''                        self._reconcile(browser.instances.devices(PEER_SILENCE_SECONDS),
+                                        scope, stop)'''
+    new = '''                        peers = ({} if getattr(browser, 'link_faulted', False) is True
+                                 else browser.instances.devices(PEER_SILENCE_SECONDS))
+                        self._reconcile(peers, scope, stop)'''
+    if text.count(old) != 1:
+        sys.exit('engine.py interface retry: peer reconciliation moved; update patch-engine.py')
+    engine.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+# #434: take only the cancellable /Discover retry; retain the stable beacon.
+_hook('engine.py', [
+    (
+        'PROBE_PAUSE_SECONDS = 2' + NL,
+        'PROBE_PAUSE_SECONDS = 2' + NL +
+        'DISCOVER_WARMUP_RETRY_S = 0.15  # nekodrop: fast retry on first iOS RemoteDisconnected' + NL +
+        'REPULSE_PROBE_WAIT_S = 3.5  # nekodrop: wait past 2.5 s BLE OFF gap before re-probing' + NL,
+    ),
+    (
+        NL.join([
+            '    def _probe(self, key, peer, scope, stop):',
+            '        try:',
+            '            found = sender.receiver_identity(peer.address, peer.port, scope, self.context)',
+            '        except sender.Unwilling as error:',
+            "            logging.info('a receiver at %s refuses this computer: %s', peer.address, error)",
+            '            found = None',
+            '        except sender.Unreachable as error:',
+            "            logging.info('a receiver at %s does not answer yet: %s', peer.address, error)",
+            '            found = False',
+            "            if not stop.is_set() and ('10061' in str(error) or 'refused' in str(error).lower()):",
+            "                self.repulse_beacon('refused')",
+            '        with self._lock:',
+            '            peer.probing = False',
+            '            # None is a receiver that keeps its name for those it knows, or',
+            '            # would not have our certificate at all.',
+            '            peer.shy = found is None',
+            '            peer.next_probe = time.monotonic() + (',
+            '                UNWILLING_PAUSE_SECONDS if peer.shy else PROBE_PAUSE_SECONDS)',
+            '            still_there = self._peers.get(key) is peer and not stop.is_set()',
+            '            if found and still_there:',
+            '                peer.name, peer.model = found',
+        ]),
+        NL.join([
+            '    def _probe(self, key, peer, scope, stop):',
+            '        pulsed = False',
+            '        found = False',
+            '        for attempt in range(2):',
+            '            if stop.is_set():',
+            '                break',
+            '            try:',
+            '                found = sender.receiver_identity(peer.address, peer.port, scope, self.context)',
+            '                break',
+            '            except sender.Unwilling as error:',
+            "                logging.info('a receiver at %s refuses this computer: %s', peer.address, error)",
+            '                found = None',
+            '                break',
+            '            except sender.Unreachable as error:',
+            '                err_s = str(error).lower()',
+            '                # iOS sharingd frequently drops the first /Discover right after BLE wake',
+            '                # and answers within ~100 ms on an immediate second TLS connection.',
+            "                if attempt == 0 and not stop.is_set() and ('remote end closed' in err_s or 'remotedisconnected' in err_s):",
+            "                    logging.info('a receiver at %s closed warmup /Discover; retrying in %d ms',",
+            '                                 peer.address, int(DISCOVER_WARMUP_RETRY_S * 1000))',
+            '                    if not stop.wait(DISCOVER_WARMUP_RETRY_S):',
+            '                        continue',
+            "                logging.info('a receiver at %s does not answer yet: %s', peer.address, error)",
+            '                found = False',
+            "                if not stop.is_set() and ('10061' in err_s or 'refused' in err_s):",
+            "                    pulsed = bool(self.repulse_beacon('refused'))",
+            '                break',
+            '        with self._lock:',
+            '            peer.probing = False',
+            '            # None is a receiver that keeps its name for those it knows, or',
+            '            # would not have our certificate at all.',
+            '            peer.shy = found is None',
+            '            pause = (UNWILLING_PAUSE_SECONDS if peer.shy else',
+            '                     (REPULSE_PROBE_WAIT_S if pulsed else PROBE_PAUSE_SECONDS))',
+            '            peer.next_probe = time.monotonic() + pause',
+            '            still_there = self._peers.get(key) is peer and not stop.is_set()',
+            '            if found and still_there:',
+            '                peer.name, peer.model = found',
+        ]),
+    ),
+], 'DISCOVER_WARMUP_RETRY_S = 0.15', 'fast /Discover warmup retry and BLE probe alignment')

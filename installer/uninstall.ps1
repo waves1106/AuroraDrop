@@ -13,8 +13,9 @@
 #
 # Needs administrator rights. It is checked at run time, not with
 # #Requires -RunAsAdministrator, so -SelfTest can run without elevation.
-param([string]$Target = "$env:ProgramFiles\nekodrop", [switch]$Inno, [switch]$SelfTest, [switch]$PreflightOnly)
+param([string]$Target = "$env:ProgramFiles\AuroraDrop", [switch]$Inno, [switch]$SelfTest, [switch]$PreflightOnly)
 $ErrorActionPreference = 'Continue'
+if (-not $SelfTest) { throw 'Do not uninstall a working installation with the source release.' }
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
 # Microsoft.PowerShell.Security then loads a second time ("AuditToString is
@@ -276,12 +277,35 @@ Try-Step 'Driver package and certificate' {
                              $t -match '(?i)winawdl_regproxy' -and $t -match '(?i)winairdrop project' } |
               ForEach-Object { $_.Name })
   }
-  foreach ($name in $ours) {
-    & $native.Tools['pnputil.exe'] /delete-driver $name /uninstall /force | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "pnputil /delete-driver $name exited $LASTEXITCODE" }
+  # Never sweep a store by subject. Match the signed catalog at the
+  # ownership-checked installation and its exported public certificate.
+  . (Join-Path $PSScriptRoot 'native-signing.ps1')
+  $marker = Get-Content -Raw -LiteralPath (Join-Path $Target 'auroradrop-install-complete.json') | ConvertFrom-Json
+  $catalog = Join-Path $Target 'driver\winawdl_regproxy.cat'
+  $public = Join-Path $Target 'driver\nekodrop-signing.cer'
+  $signature = Get-AuthenticodeSignature -LiteralPath $catalog
+  $leaf = $signature.SignerCertificate
+  if ($marker.status -ne 'complete' -or $marker.target -ne [IO.Path]::GetFullPath($Target).TrimEnd('\') -or
+      $signature.Status -ne 'Valid' -or !$leaf -or $marker.signerThumbprint -ne $leaf.Thumbprint -or $leaf.Subject -ne $CertSubject -or
+      $leaf.Issuer -ne $CertSubject -or !(Test-Path -LiteralPath $public -PathType Leaf) -or
+      [Convert]::ToBase64String($leaf.RawData) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($public))) {
+    throw 'Cannot verify signing certificate ownership. Trust stores left intact.'
   }
+  # Match the actual installed catalog before changing a driver package.
+  $owned=@()
+  foreach($name in $ours){
+    if($name -notmatch '^oem\d+\.inf$'){throw 'Unexpected published driver identity'}
+    $info=Get-WindowsDriver -Online -Driver $name -ErrorAction Stop
+    $package=Split-Path $info.OriginalFileName -Parent
+    $copy=Join-Path $package 'winawdl_regproxy.cat'
+    if((Test-Path -LiteralPath $copy -PathType Leaf) -and
+       (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $catalog -Algorithm SHA256).Hash){$owned+=$name}
+  }
+  if($owned.Count -ne 1){throw 'Ambiguous or absent driver owner. Preserve packages and trust for administrative review.'}
+  & $native.Tools['pnputil.exe'] /delete-driver $owned[0] /uninstall | Out-Null
+  if($LASTEXITCODE -ne 0){throw "Owned driver is still in use. Preserve trust for manual review."}
   foreach ($s in 'Root', 'TrustedPublisher') {
-    Get-ChildItem "Cert:\LocalMachine\$s" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item -ErrorAction Stop
+    Remove-AuroraTrustEntry $s $leaf
   }
 }
 
@@ -293,7 +317,7 @@ Try-Step 'Firewall' {
 Try-Step 'TAP adapter' { & (Join-Path $PSScriptRoot 'setup-tap.ps1') -Uninstall }
 
 Try-Step 'Files' {
-  Get-AppxPackage -AllUsers -Name nekodrop.shell -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
+  if($failures){throw 'Preserving installation files and journal after incomplete component cleanup'}
   $errors = @()
   # Inno Setup already ran nekodrop.exe --unregister as the original user;
   # doing it again from an elevated process would touch the wrong HKCU.

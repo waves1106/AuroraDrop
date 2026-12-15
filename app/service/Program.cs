@@ -3,16 +3,31 @@
 // memory, creating the AWDL adapter and reading the Wi-Fi profile need no UAC.
 using NekoDrop.Service;
 
-// --selftest: checks the card catalog and Wi-Fi selection offline (no card, registry or administrator
-// rights), so scripts\build-installer.ps1 runs it on the build machine.
+// --selftest: checks the card catalog and Wi-Fi selection offline (no card or administrator rights; its only
+// registry key is a scratch one under HKCU, deleted again), so scriptsuild-installer.ps1 runs it on the build machine.
+if (args is ["--offline-core-selftest"])
+{
+    var errors = CardCatalog.SelfTest().Concat(WifiSelection.SelfTest()).Concat(ModeTransitionSelfTest.Run()).ToArray();
+    foreach (var error in errors) Console.Error.WriteLine(error);
+    Console.WriteLine($"Catalog, selection and transition fixtures: {CardCatalog.AllProfiles.Count} profiles, {errors.Length} failures");
+    Environment.ExitCode = errors.Length > 0 ? 1 : 0;
+    return;
+}
 if (args.Contains("--selftest"))
 {
-    var failures = CardCatalog.SelfTest().Concat(WifiSelection.SelfTest()).Concat(ModeTransitionSelfTest.Run()).Concat(WlanIpv4.SelfTest()).ToArray();
+    var failures = CardCatalog.SelfTest().Concat(WifiSelection.SelfTest()).Concat(ModeTransitionSelfTest.Run()).Concat(WlanIpv4.SelfTest()).Concat(Wlan.SelfTest()).Concat(WlanUserData.SelfTest()).ToArray();
     foreach (var f in failures) Console.Error.WriteLine("FAIL: " + f);
     Console.WriteLine(failures.Length == 0
         ? $"card catalog and Wi-Fi selection self-tests passed ({CardCatalog.AllProfiles.Count} profiles, {CardCatalog.ActiveProfiles.Count} active); mode transition checks passed"
         : $"service self-test: {failures.Length} failure(s)");
     Environment.ExitCode = failures.Length == 0 ? 0 : 1;
+    return;
+}
+
+// --dump-radio-launches: every card's radio command line (RadioLaunchDump.cs), to diff across refactors.
+if (args.Contains("--dump-radio-launches"))
+{
+    foreach (var line in RadioLaunchDump.Lines()) Console.WriteLine(line);
     return;
 }
 
@@ -51,7 +66,7 @@ if (args.Contains("--status"))
     {
         var p = card.Profile;
         var c = p.Capabilities;
-        Console.WriteLine($"  profile: {p.VendorName} {p.FamilyName} ({p.VendorId}:{p.DeviceId}), radio {p.Backend}, " +
+        Console.WriteLine($"  profile: {p.VendorName} {p.FamilyName} ({p.VendorId}:{p.DeviceId}), radio {p.Chip} ({RadioBackends.VendorOf(p.Chip)} backend), " +
                           $"concurrent Wi-Fi {c.SupportsConcurrentWifi}, register BAR >= 0x{c.MinBarBytes:x}");
         // Whether the bound driver looks like the vendor's own (only informative:
         // the service records any non-proxy driver to give the card back to).

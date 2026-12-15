@@ -2,6 +2,7 @@
 # Development: puts a freshly built radio and service from build\stage into an
 # installed nekodrop and restarts the service. Logs to build\deploy.log.
 param([string]$Target = "$env:ProgramFiles\nekodrop")
+throw 'System deployment is unavailable in the AuroraDrop 1.1.0 source release.'
 $repo = Split-Path $PSScriptRoot -Parent
 Start-Transcript "$repo\build\deploy.log" -Force | Out-Null
 try {

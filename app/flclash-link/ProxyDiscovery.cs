@@ -34,18 +34,25 @@ static class ProxyDiscovery
         foreach (var name in new[] { "verge-mihomo", "verge-mihomo-alpha" })
         {
             if (!IsRunning(name)) continue;
-            string? executable = FindProcess(name) ?? VergeServiceCore(name);
-            if (executable is null) continue;
+            // In service mode the core runs as SYSTEM, so a standard user can neither read its
+            // image nor, on some installs, see the file under C:\ProgramData\clash-verge-service
+            // (#301). The pipe branch can still use the path derived from the registered service:
+            // Controller.TrustedCore checks the pipe server's PID against the service helper.
+            string? running = FindProcess(name);
+            string? derived = running ?? VergeServiceCore(name);
+            if (derived is null) continue;
             if (pipe is not null && pipe.StartsWith("verge-mihomo", StringComparison.OrdinalIgnoreCase))
             {
                 // Service mode may use its production pipe instead of the sidecar
                 // pipe written to the GUI's generated profile.
                 var production = pipe.Replace("-sidecar-release-", "-production-", StringComparison.Ordinal)
                                      .Replace("-sidecar-alpha-", "-production-", StringComparison.Ordinal);
-                if (production != pipe && PipeReady(production)) return new(executable, production);
-                if (PipeReady(pipe)) return new(executable, pipe);
+                if (production != pipe && PipeReady(production)) return new(derived, production);
+                if (PipeReady(pipe)) return new(derived, pipe);
             }
-            if (endpoint.Value.Port != 0) tcp ??= new(executable, null, endpoint.Value.Port, endpoint.Value.Secret);
+            string? executable = running ?? (File.Exists(derived) ? derived : null);
+            if (executable is not null && endpoint.Value.Port != 0)
+                tcp ??= new(executable, null, endpoint.Value.Port, endpoint.Value.Secret);
         }
         return tcp;
     }
@@ -64,7 +71,9 @@ static class ProxyDiscovery
                       name.Equals("clash-meta", StringComparison.OrdinalIgnoreCase))) continue;
                 string? executable = Image(process);
                 if (executable is null) continue;
-                foreach (var config in StandaloneProfiles(process.Id, executable))
+                DateTime started = default;
+                try { started = process.StartTime; } catch (Exception) { }
+                foreach (var config in StandaloneProfiles(process.Id, started, executable))
                 {
                     var endpoint = Read(config);
                     if (endpoint is not { } current) continue;
@@ -78,9 +87,11 @@ static class ProxyDiscovery
         return null;
     }
 
-    static IEnumerable<string> StandaloneProfiles(int pid, string executable)
+    static readonly Dictionary<int, (DateTime Started, string[] Args)> CommandLineCache = [];
+
+    static IEnumerable<string> StandaloneProfiles(int pid, DateTime started, string executable)
     {
-        var args = CommandLine(pid);
+        var args = CommandLine(pid, started);
         string? directory = Argument(args, "-d");
         string? file = Argument(args, "-f");
         if (LocalPath(file))
@@ -112,8 +123,15 @@ static class ProxyDiscovery
         return null;
     }
 
-    static string[] CommandLine(int pid)
+    static string[] CommandLine(int pid, DateTime started)
     {
+        lock (CommandLineCache)
+        {
+            if (started != default && CommandLineCache.TryGetValue(pid, out var hit) && hit.Started == started)
+                return hit.Args;
+            if (CommandLineCache.Count > 64) CommandLineCache.Clear();
+        }
+        string[] parsedArgs = [];
         using var search = new ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {pid}");
         search.Options.Timeout = TimeSpan.FromSeconds(1);
         using var records = search.Get();
@@ -123,18 +141,21 @@ static class ProxyDiscovery
             {
                 if (record["CommandLine"] is not string command) continue;
                 IntPtr argv = CommandLineToArgvW(command, out int count);
-                if (argv == IntPtr.Zero) return [];
+                if (argv == IntPtr.Zero) break;
                 try
                 {
                     var args = new string[count];
                     for (int i = 0; i < count; ++i)
                         args[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)) ?? "";
-                    return args;
+                    parsedArgs = args;
+                    break;
                 }
                 finally { LocalFree(argv); }
             }
         }
-        return [];
+        if (started != default)
+            lock (CommandLineCache) CommandLineCache[pid] = (started, parsedArgs);
+        return parsedArgs;
     }
 
     static EndpointConfig? Read(string path)
@@ -197,8 +218,7 @@ static class ProxyDiscovery
         string install = Path.GetDirectoryName(helper)!;
         if (Path.GetFileName(install).Equals("resources", StringComparison.OrdinalIgnoreCase))
             install = Path.GetDirectoryName(install)!;
-        string path = Path.Combine(install, name + ".exe");
-        return File.Exists(path) ? path : null;
+        return Path.Combine(install, name + ".exe");
     }
 
     static bool PipeReady(string name) => name.Length is > 0 and < 256 && WaitNamedPipeW(LocalPipe + name, 1);

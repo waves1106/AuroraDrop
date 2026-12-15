@@ -79,8 +79,8 @@ public sealed class ServiceConfig
     public bool StableAwdlAddress { get; set; } = true;
     /// <summary>
     /// Experimental station data-plane acceleration. It turns on both Intel
-    /// RX Block Ack reordering (sta.conf ba=1) and the two TAP writer threads
-    /// (sta.conf tap_writers=2). Off by default: it can raise multi-connection
+    /// RX Block Ack reordering (sta.conf ba=1) and the dedicated FIFO TAP writer
+    /// thread (sta.conf tap_writers=1). Off by default: it can raise multi-connection
     /// throughput to 150–200 Mbps, but adds TAP queueing jitter and CPU use.
     /// </summary>
     public bool DataPlaneAccel { get; set; }
@@ -127,6 +127,11 @@ public sealed class ServiceConfig
     /// transfer completes instead of waiting IdleSeconds (#96). Off by default.
     /// </summary>
     public bool QuickReleaseOnDemand { get; set; }
+    /// <summary>
+    /// The card was last seen off the PCIe bus (#338). Kept across a service restart:
+    /// handing such a card to the vendor's kernel driver froze Windows.
+    /// </summary>
+    public bool CardOffBus { get; set; }
     /// <summary>Intel's own INF (oemNN.inf), remembered when the card is first taken.</summary>
     public string VendorInf { get; set; } = "";
 
@@ -176,6 +181,21 @@ public sealed class ServiceConfig
         new FileInfo(path).SetAccessControl(acl);
     }
 
+    public static void WriteSecureAtomic(string path, ReadOnlySpan<byte> content)
+    {
+        EnsureSecureDirectory(Path.GetDirectoryName(path));
+        var tmp = path + ".tmp";
+        RejectReparsePoint(tmp);
+        RejectReparsePoint(path);
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(content);
+            fs.Flush();
+        }
+        LockAdminFile(tmp);
+        File.Move(tmp, path, true);
+    }
+
     public static ServiceConfig Load()
     {
         try
@@ -189,15 +209,5 @@ public sealed class ServiceConfig
         return new();
     }
 
-    public void Save()
-    {
-        EnsureSecureDirectory();
-        var tmp = FilePath + ".tmp";
-        RejectReparsePoint(tmp);
-        RejectReparsePoint(FilePath);
-        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Options));
-        LockAdminFile(tmp);
-        File.Move(tmp, FilePath, true);
-        LockAdminFile(FilePath);
-    }
+    public void Save() => WriteSecureAtomic(FilePath, JsonSerializer.SerializeToUtf8Bytes(this, Options));
 }

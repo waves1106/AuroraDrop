@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup Condition="'$(IncludeAppleImportFixtures)' == 'true'">
+    <DefineConstants>$(DefineConstants);APPLE_IMPORT_FIXTURES</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup>
     <AuroraNativeOutput Condition="'$(AuroraNativeOutput)' == ''">../../build/spectral</AuroraNativeOutput>
     <OutputType>WinExe</OutputType>
@@ -10,19 +13,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>nekodrop</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
-    <Version>1.0.2</Version>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
-    <FileVersion>1.0.2.0</FileVersion>
-    <InformationalVersion>1.0.2</InformationalVersion>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+    <InformationalVersion>1.1.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>AuroraDrop</Product>
-    <Description>AuroraDrop — Aurora Harmony — Based on NekoDrop</Description>
+    <Description>AuroraDrop — Based on NekoDrop</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../assets/auroradrop.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <SatelliteResourceLanguages>zh-Hans;zh-Hant;en;fr;es;ko;ja</SatelliteResourceLanguages>
+    <SatelliteResourceLanguages>zh-Hans;zh-Hant;en;fr;es;ko;ja;ru;uk</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="../assets/sounds/requested/Completion.mp3" Link="Sounds/Completion.mp3" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -36,6 +39,18 @@
     <Content Include="../assets/sounds/LICENSE.txt" Link="Sounds/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../assets/sounds/*.wav" Link="Sounds/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="modules/**/plugin.json" WithCulture="false" LogicalName="NekoDrop.Modules.%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Themes/*.nekotheme" WithCulture="false" LogicalName="NekoDrop.Themes.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Themes/*.styles.xaml" WithCulture="false" LogicalName="NekoDrop.Themes.%(Filename)%(Extension)" />
+    <Resource Include="../assets/auroradrop.png" Link="AuroraMark.png" />
+    <EmbeddedResource Include="../assets/cat-mark.svg" WithCulture="false" LogicalName="NekoDrop.Assets.cat-mark.svg" />
+    <EmbeddedResource Include="../assets/tray-background.png;../assets/tray-waiting.png;../assets/tray-receiving.png" WithCulture="false" LogicalName="NekoDrop.Assets.%(Filename)%(Extension)" />
+    <PackageReference Include="KcpSharp" Version="0.8.8" />
+    <!-- The public client never compiles the Windows sign-in or renewal code. -->
+    <Compile Remove="AppleIdWindow.xaml.cs;AppleIdSession.cs;AppleIdSignInSelfTest.cs" />
+    <Page Remove="AppleIdWindow.xaml" />
+    <Compile Remove="AppleId.cs" />
+    <Compile Remove="AppleIdImportFixtures.cs;AppleIdImportSelfTest.cs" Condition="'$(IncludeAppleImportFixtures)' != 'true'" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
     <Content Include="$(AuroraNativeOutput)/AuroraJpeg2000.dll" Link="AuroraJpeg2000.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Using Remove="System.Windows.Forms" />

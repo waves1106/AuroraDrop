@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import zlib
 from pathlib import Path
@@ -20,9 +21,150 @@ sys.path.insert(0, sys.argv[1])
 del sys.argv[1]
 
 import engine  # noqa: E402
+import mdns  # noqa: E402
 import receiver  # noqa: E402
 import sender  # noqa: E402
 import transfer  # noqa: E402
+
+
+class MdnsLinkRecoveryTests(unittest.TestCase):
+    @staticmethod
+    def link_error(code):
+        error = OSError('interface unavailable')
+        error.winerror = code
+        return error
+
+    def test_browser_stops_io_on_dead_interface_and_recovers(self):
+        old, fresh = mock.Mock(), mock.Mock()
+        old.sendto.side_effect = self.link_error(10065)
+        fresh.recvfrom.side_effect = TimeoutError
+        clock = SimpleNamespace(now=100.0)
+        with mock.patch.object(mdns, 'open_socket', side_effect=[old, self.link_error(10049), fresh]) as opened, \
+                mock.patch.object(mdns.time, 'monotonic', side_effect=lambda: clock.now), \
+                mock.patch.object(mdns.time, 'sleep') as sleep:
+            browser = mdns.Browser('_airdrop._tcp.local', 2, own_address='fe80::1')
+            self.assertEqual(browser.poll(), {})
+            self.assertTrue(browser.link_faulted)
+            for _ in range(10):
+                self.assertEqual(browser.poll(), {})
+            sleep.assert_called_with(mdns.QUERY_PERIOD_S)
+            old.sendto.assert_called_once()
+            old.recvfrom.assert_not_called()
+            self.assertEqual(opened.call_count, 1)
+            clock.now = 101.0
+            self.assertEqual(browser.poll(), {})
+            self.assertEqual(opened.call_count, 2)
+            clock.now = 102.0
+            browser.poll()
+            self.assertEqual(opened.call_count, 2)
+            clock.now = 103.0
+            browser.poll()
+            self.assertEqual(opened.call_count, 3)
+            self.assertFalse(browser.link_faulted)
+            old.close.assert_called_once()
+            fresh.sendto.assert_called_once()
+            browser.close()
+            fresh.close.assert_called_once()
+
+    def test_announce_does_not_send_goodbye_on_faulted_route(self):
+        sock = mock.Mock()
+        sock.sendto.side_effect = self.link_error(10051)
+        with mock.patch.object(mdns, 'open_socket', return_value=sock):
+            announcer = mdns.Announcer(mock.Mock(), 2)
+            announcer.thread = mock.Mock()
+            announcer._send(b'present')
+            announcer.stop()
+        sock.sendto.assert_called_once()
+        sock.close.assert_called_once()
+
+
+class DiscoverSpeedupTests(unittest.TestCase):
+    def test_probe_fast_retries_warmup_remote_disconnect_without_ble_repulse(self):
+        import threading
+        import sender
+
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        peer = engine.Peer('fe80::1', 8770)
+        looking._peers['p1'] = peer
+        stop = threading.Event()
+        calls = [
+            sender.Unreachable('http:8770 Remote end closed connection without response'),
+            ('My iPhone', 'iPhone'),
+        ]
+
+        def fake_identity(*_args, **_kwargs):
+            nxt = calls.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+        with mock.patch.object(sender, 'receiver_identity', side_effect=fake_identity):
+            looking._probe('p1', peer, 5, stop)
+
+        self.assertEqual(peer.name, 'My iPhone')
+        looking.repulse_beacon.assert_not_called()
+        events.say.assert_called_once_with('peer', id='p1', name='My iPhone', model='iPhone', address='fe80::1')
+
+    def test_probe_refused_aligns_next_probe_past_ble_repulse_gap(self):
+        import threading
+        import time
+        import sender
+
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        peer = engine.Peer('fe80::1', 8770)
+        looking._peers['p1'] = peer
+        stop = threading.Event()
+        before = time.monotonic()
+
+        with mock.patch.object(sender, 'receiver_identity',
+                               side_effect=sender.Unreachable('tcp:8770 [WinError 10061] refused')):
+            looking._probe('p1', peer, 5, stop)
+
+        looking.repulse_beacon.assert_called_once_with('refused')
+        self.assertGreaterEqual(peer.next_probe - before, engine.REPULSE_PROBE_WAIT_S - 0.1)
+
+    def test_cancel_warmup(self):
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        looking.repulse_beacon = mock.Mock()
+        peer = engine.Peer('fe80::1', 8770)
+        looking._peers['p1'] = peer
+        stop = threading.Event()
+        def cancel(delay):
+            self.assertEqual(delay, 0.15)
+            stop.set()
+            return True
+        with mock.patch.object(stop, 'wait', side_effect=cancel), mock.patch.object(
+                sender, 'receiver_identity', side_effect=sender.Unreachable('Remote end closed connection without response')) as request:
+            looking._probe('p1', peer, 5, stop)
+            request.assert_called_once()
+            events.say.assert_not_called()
+            looking.repulse_beacon.assert_not_called()
+            self.assertFalse(peer.probing)
+
+
+class ChunkedBodyTests(unittest.TestCase):
+    """An iPhone may finish a metadata body without the closing zero chunk."""
+
+    def read(self, wire):
+        return transfer.read_small_body(io.BytesIO(wire), {'Transfer-Encoding': 'chunked'})
+
+    def test_a_body_that_ends_without_its_closing_chunk_is_kept(self):
+        self.assertEqual(self.read(b'5\r\nhello\r\n6\r\n world\r\n'), b'hello world')
+
+    def test_a_body_closed_right_after_the_closing_chunk_is_kept(self):
+        self.assertEqual(self.read(b'5\r\nhello\r\n0\r\n'), b'hello')
+
+    def test_chunk_data_may_end_with_a_lone_lf(self):
+        self.assertEqual(self.read(b'5\r\nhello\n0\r\n\r\n'), b'hello')
+
+    def test_an_empty_chunked_body_is_still_refused(self):
+        with self.assertRaises(transfer.RequestBodyError):
+            self.read(b'')
 
 
 class LinkExtractionTests(unittest.TestCase):
@@ -221,14 +363,94 @@ class BeaconCoordinationTests(unittest.TestCase):
                 self.assertEqual(read_text(mode_file), 'standby')
             self.assertTrue(started[0].terminated)
 
+    def run_looking(self, ticks, *, stop_before_poll_returns=False):
+        stop = threading.Event()
+        events = mock.Mock()
+        looking = engine.Looking(events, None, None)
+        beacon = mock.MagicMock()
+        beacon.__enter__.return_value = beacon
+        beacon.on = True
+        browser = mock.Mock()
+        pulses = []
+        now = 100.0
+        beacon.repulse.side_effect = lambda: pulses.append(now) or True
+        steps = iter(ticks)
+
+        def poll():
+            nonlocal now
+            tick = next(steps, None)
+            if tick is None:
+                stop.set()
+                return
+            now, keys, reason = tick
+            if reason:
+                looking.repulse_beacon(reason)
+            for key in keys:
+                if key not in looking._peers:
+                    peer = engine.Peer('fe80::1', 8770)
+                    peer.name = key
+                    looking._peers[key] = peer
+            browser.instances.devices.return_value = {key: ('fe80::1', 8770) for key in keys}
+            if stop_before_poll_returns and reason == 'post_send':
+                stop.set()
+
+        browser.poll.side_effect = poll
+        with mock.patch.object(engine.sender, 'Beacon', return_value=beacon), \
+                mock.patch.object(engine.mdns, 'Browser', return_value=browser), \
+                mock.patch.object(engine.time, 'monotonic', side_effect=lambda: now):
+            looking._run(1, stop)
+        return looking, events, pulses
+
     def test_idle_peer_gone_does_not_repulse_ble(self):
+        _, events, pulses = self.run_looking([
+            (100, ['phone'], None), (120, [], None),
+            (140, ['phone'], None), (160, [], None),
+        ])
+        self.assertEqual(events.say.call_args_list.count(mock.call('peer_gone', id='phone')), 2)
+        self.assertEqual(pulses, [])
+
+    def test_post_send_repulses_once_after_grace_and_cooldown(self):
+        _, _, pulses = self.run_looking([
+            (100, ['phone'], 'send_refused'),
+            (102, ['phone'], 'post_send'),
+            (104, ['phone'], 'post_send'),
+            (105, [], None), (112, [], None), (114, [], None), (115, [], None),
+            (140, ['phone'], None), (160, [], None),
+        ])
+        self.assertEqual(pulses, [100, 115])
+
+    def test_post_send_does_not_require_a_peer_to_expire(self):
+        _, _, pulses = self.run_looking([
+            (100, ['phone'], 'post_send'), (107, ['phone'], None),
+            (108, ['phone'], None), (130, ['phone'], None),
+        ])
+        self.assertEqual(pulses, [108])
+
+    def test_stopping_discovery_drops_the_scheduled_pulse(self):
+        looking, _, pulses = self.run_looking([(100, ['phone'], 'post_send')], stop_before_poll_returns=True)
+        self.assertEqual(pulses, [])
+        self.assertIsNone(looking._post_send_repulse_at)
+
+    def test_standby_does_not_periodically_repulse_ble(self):
         engine_path = os.path.join(os.path.dirname(sender.__file__), 'engine.py')
         with open(engine_path, encoding='utf-8') as handle:
             src = handle.read()
-        self.assertNotIn("repulse_beacon('peer_gone')", src)
         self.assertNotIn('standby_pulse=60', src)
-        self.assertIn("repulse_beacon('post_send')", src)
-        self.assertIn("repulse_beacon('send_refused')", src)
+
+
+class ArchiveMemberTests(unittest.TestCase):
+    def test_hundreds_of_live_photos_fit(self):
+        # 118 items with 82 Live Photos passed 512 archive members (#377).
+        budget = transfer.ExtractionBudget(1)
+        for _ in range(5000):
+            budget.count_member()
+        self.assertGreaterEqual(transfer.MAX_ARCHIVE_MEMBERS, 5000)
+
+    def test_member_count_is_still_bounded(self):
+        budget = transfer.ExtractionBudget(1)
+        budget.members = transfer.MAX_ARCHIVE_MEMBERS
+        with self.assertRaises(transfer.UploadLimitError):
+            budget.count_member()
 
 
 class SendAskRetryTests(unittest.TestCase):

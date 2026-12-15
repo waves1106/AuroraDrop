@@ -1,6 +1,7 @@
 ﻿# SPDX-License-Identifier: GPL-2.0-only
 # Compatibility launcher. The embedded offline dependency is handled by Setup.
 param([string]$Target,[string]$Bootstrap)
+throw 'System deployment is unavailable in the AuroraDrop 1.1.0 source release.'
 $ErrorActionPreference='Stop'
 . (Join-Path $Bootstrap 'native-tools.ps1')
 . (Join-Path $Bootstrap 'migration-journal.ps1')

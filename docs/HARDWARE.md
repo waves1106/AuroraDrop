@@ -1,12 +1,7 @@
-# Hardware compatibility
+# Compatibility and requirements
 
-AuroraDrop inherits its hardware support from nekodrop v2.6.0. Presence in the upstream catalog is not an AuroraDrop test result.
+The desktop projects target .NET 8 WPF on Windows x64, Windows 10 build 19041 or later. A successful build does not establish wireless compatibility.
 
-| Classification | Hardware/configuration | Evidence boundary |
-| --- | --- | --- |
-| Maintainer-verified | MediaTek MT7922, Windows 11, iPhone | Maintainer reports RC.3 bidirectional transfers, concurrent Wi-Fi and audiovisual acceptance |
-| Upstream-supported | Intel AX200/201/210/211 and catalog variants; MediaTek MT7902/7921/7922/7925; Realtek RTL8852BE/CE and RTL8922AE | See pinned [upstream compatibility](https://github.com/zheznanohana/nekodrop/blob/v2.6.0/docs/COMPATIBILITY.md) and `app/service/CardCatalog.cs`; modes vary |
-| Experimental/unverified here | BE200/BE201 and upstream experimental features | Do not infer concurrent operation or AuroraDrop acceptance |
-| Unsupported | Cards not supported by an active upstream backend | A Bluetooth radio or generic Wi-Fi capability alone is insufficient |
+Native AirDrop depends on the exact wireless adapter, device ID, firmware and operating mode. The source includes Intel, MediaTek and Realtek backend code. See the [service catalog](../app/service/CardCatalog.cs) and [installer checks](../installer/install.ps1). A family name alone cannot establish support.
 
-The installer targets Windows x64, Windows 10 build 19041 or later. Only the maintainer's stated Windows 11 environment is verified for AuroraDrop; other Windows/Apple versions require testing. Follow the exact upstream chip/PCI ID and mode guidance rather than matching the marketing name alone.
+No driver, wireless firmware, TAP installer or MSIX is distributed with v1.1.0. The offline UI checks require no phone or system service. See [installation safety](INSTALLATION.md).

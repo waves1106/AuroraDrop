@@ -24,6 +24,7 @@ public partial class TrayMenu : Window
     public TrayMenu()
     {
         InitializeComponent();
+        RefreshThemeVisuals();
         AllowItem.Tag = A.Model.Allow ? "" : "";
         AutoAcceptItem.Tag = A.Settings.AutoAcceptMode != "off" ? "" : "";
         Deactivated += (_, _) => Shut();
@@ -50,11 +51,15 @@ public partial class TrayMenu : Window
         // A taskbar at the top of the screen opens the menu downwards (#176).
         var below = pointer.Y < area.Top + area.Height / 2;
         Top = Math.Max(area.Top, Math.Min(below ? pointer.Y - 10 : pointer.Y - ActualHeight + 10, area.Bottom - ActualHeight));
-        if (_trayFlyout == IntPtr.Zero) Activate();
+        if (_trayFlyout == IntPtr.Zero)
+        {
+            SetForegroundWindow(new WindowInteropHelper(this).Handle);
+            Activate();
+        }
         else _trayWatch.Start();
     }
 
-    void Shut()
+    internal void Shut()
     {
         if (_closing) return;
         _closing = true;
@@ -68,6 +73,9 @@ public partial class TrayMenu : Window
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr hwnd);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int GetClassName(IntPtr hwnd, StringBuilder className, int maxCount);
 
@@ -80,14 +88,28 @@ public partial class TrayMenu : Window
     [DllImport("user32.dll")]
     static extern bool IsWindowVisible(IntPtr hwnd);
 
+    /// <summary>Refreshes theme-driven shadow, brand mark, custom art and highlight styling.</summary>
+    public void RefreshThemeVisuals()
+    {
+        var theme = Theme.Current;
+        var brandArt = Theme.CurrentArt.BrandMark;
+        ModeShadow.Opacity = 0.2 * theme.ShadowScale;
+        MenuShadow.Opacity = 0.2 * theme.ShadowScale;
+        OpenBrandArt.Source = brandArt;
+        OpenBrandArt.Visibility = brandArt is not null ? Visibility.Visible : Visibility.Collapsed;
+        OpenAirMark.Visibility = brandArt is null && !theme.UseCatMark ? Visibility.Visible : Visibility.Collapsed;
+        OpenCatMark.Visibility = brandArt is null && theme.UseCatMark ? Visibility.Visible : Visibility.Collapsed;
+        OpenItem.SetResourceReference(BackgroundProperty, "TrayOpenItemBg");
+    }
+
     /// <summary>Opens the network mode panel (also for --snapshot).</summary>
-    internal void OpenModes() { if (ModePanel.Visibility != Visibility.Visible) Mode_Click(this, new RoutedEventArgs()); }
+    internal void OpenModes() { if (ModeHost.Visibility != Visibility.Visible) Mode_Click(this, new RoutedEventArgs()); }
 
     void Mode_Click(object sender, RoutedEventArgs e)
     {
-        var open = ModePanel.Visibility != Visibility.Visible;
+        var open = ModeHost.Visibility != Visibility.Visible;
         var right = Left + ActualWidth;
-        ModePanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ModeHost.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         ModeItem.SetResourceReference(BackgroundProperty, open ? "AccentSubtle" : "Transparent");
         if (open) BuildModes();
         // The panel opens to the left: keep the menu where it was.
@@ -118,7 +140,8 @@ public partial class TrayMenu : Window
             DockPanel.SetDock(dot, Dock.Left);
             row.Children.Add(dot);
             row.Children.Add(label);
-            var b = new Button { Style = (Style)FindResource("Item"), Content = row, Margin = new Thickness(0, 0, 0, 2) };
+            var b = new Button { Content = row, Margin = new Thickness(0, 0, 0, 2) };
+            b.SetResourceReference(StyleProperty, "TrayMenuItem");
             b.SetResourceReference(BackgroundProperty, chosen ? "AccentSubtle" : "Transparent");
             b.Tag = null;
             b.Click += (_, _) => { A.QuickModes.Select(key); Shut(); };

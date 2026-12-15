@@ -8,6 +8,7 @@
  */
 #pragma once
 #include "awdl_fcs.h"
+#include "awdl_rate.h"
 #include <vector>
 
 #include <cstddef>
@@ -33,19 +34,48 @@ inline unsigned block80_first(unsigned ch) {
   return 0;
 }
 
-/* The peer's 16-slot channel sequence (TLV 18) from an AWDL action frame
- * without FCS: one channel number per slot. */
+/* Parses a 16-slot channel sequence body (6-byte header + 16 entries) across
+ * OWL's SIMPLE (0), LEGACY (1) and OPCLASS (3) encodings. */
+inline bool parse_chanseq_body(const uint8_t *val, size_t size, uint8_t out[16]) {
+  if (!val || size < 6 || val[0] != 15 || val[2] != 0) return false;
+  const uint8_t encoding = val[1];
+  if (encoding == 0) {
+    if (size < 6 + 16) return false;
+    for (unsigned n = 0; n < 16; ++n) out[n] = val[6 + n];
+    return true;
+  }
+  if (encoding == 1) {
+    if (size < 6 + 32) return false;
+    for (unsigned n = 0; n < 16; ++n) out[n] = val[6 + 2 * n + 1];
+    return true;
+  }
+  if (encoding == 3) {
+    if (size < 6 + 32) return false;
+    for (unsigned n = 0; n < 16; ++n) out[n] = val[6 + 2 * n];
+    return true;
+  }
+  return false;
+}
+
+/* The peer's 16-slot channel sequence (TLV 18, or embedded in TLV 4) from an
+ * AWDL action frame without FCS: one channel number per slot. */
 inline bool peer_sequence(const uint8_t *frame, size_t length, uint8_t out[16]) {
   if (!frame || length < 40) return false;
+  bool fallback = false;
+  uint8_t embedded[16]{};
   for (size_t i = 40; i + 3 <= length;) {
     const size_t value = size_t(frame[i + 1]) | size_t(frame[i + 2]) << 8;
     if (i + 3 + value > length) return false;
-    if (frame[i] == 18) {
-      if (value < 6 + 32) return false;
-      for (unsigned n = 0; n < 16; ++n) out[n] = frame[i + 3 + 6 + 2 * n];
-      return true;
+    if (frame[i] == 18 && parse_chanseq_body(frame + i + 3, value, out)) return true;
+    if (frame[i] == 4 && value >= 32 + 22 && !fallback &&
+        parse_chanseq_body(frame + i + 3 + 32, value - 32, embedded)) {
+      fallback = true;
     }
     i += 3 + value;
+  }
+  if (fallback) {
+    std::memcpy(out, embedded, 16);
+    return true;
   }
   return false;
 }
@@ -246,39 +276,114 @@ inline size_t build_addba_response(uint8_t *out, const AddbaRequest &r, const ui
   return kAddbaResponseLength;
 }
 
-/* Promiscuous receive off while a lot of data arrives: with a session open
- * and the filter on, the firmware does not acknowledge the peer's frames. */
-constexpr uint64_t kBaFilterCheckUS = 1000000;
-constexpr uint32_t kBaFilterBusyFrames = 16, kBaFilterQuietFrames = 8, kBaFilterQuietChecks = 3;
-struct BaFilter {
-  uint64_t last_check_us = 0;
-  uint32_t last_frames = 0, quiet_checks = 0;
-  bool off = false;
-  /* Returns true when the filter should change; `off` holds the new state. */
-  bool note(uint64_t now_us, uint32_t frames) {
-    if (!last_check_us) {
-      last_check_us = now_us;
-      last_frames = frames;
+/* Promiscuous receive off while a Block Ack receive session is open
+ * (ForbiddenItlwm PR #57): with a session open and IN_PROMISC on, Intel
+ * firmware sends no Block Acks for the peer's A-MPDUs, stalling TCP into
+ * repeated RTOs and BA session resets. An idle receive session is retired
+ * after 60 s without unicast data so promiscuous discovery resumes (#4). */
+constexpr uint64_t kBaRxIdleEndUS = 60000000;
+inline bool ba_rx_session_idle(uint64_t opened_us, uint64_t last_rx_us, uint64_t now_us) {
+  const uint64_t since = last_rx_us > opened_us ? last_rx_us : opened_us;
+  return since && now_us >= since && now_us - since >= kBaRxIdleEndUS;
+}
+
+/* The 60 s idle RX BA retirement applies only to the single-peer station path
+ * (!mld_multi_peer): MLD maintains up to kBzPeers stations per TID (and keeps
+ * promiscuous off permanently), so closing a TID across all stations while
+ * sending DELBA to one saved peer would desynchronize the others. */
+inline bool ba_rx_idle_retire_applicable(bool mld_multi_peer, uint64_t opened_us,
+                                         uint64_t last_rx_us, uint64_t now_us) {
+  return !mld_multi_peer && ba_rx_session_idle(opened_us, last_rx_us, now_us);
+}
+
+/* Single-peer path: the firmware holds one peer station for Block Ack, and
+ * opening a session for a second peer removes the first one's without telling
+ * it. An iPhone in the middle of an upload then kept sending aggregates that
+ * nobody acknowledged, and the transfer crawled until the 60 s idle close
+ * (#377: another Apple device asks about every 11 s). While the owner uploads,
+ * other peers are declined; they send unaggregated, which is enough for
+ * Discover and Ask. */
+struct BaRxOwner {
+  static constexpr unsigned kBulkFrames = 64;    /* in one window: an upload, not Discover or Ask */
+  static constexpr uint64_t kWindowUS = 1000000;
+  static constexpr uint64_t kHoldUS = 3000000;   /* after the last busy window */
+
+  uint8_t peer[6] = {};
+  bool known = false;
+  unsigned frames = 0;
+  uint64_t window_us = 0, hold_until_us = 0;
+
+  void opened(const uint8_t *p) {
+    if (known && std::memcmp(peer, p, 6) == 0) return;
+    *this = {};
+    std::memcpy(peer, p, 6);
+    known = true;
+  }
+  /* A unicast data frame from `p`. */
+  void data(const uint8_t *p, uint64_t now_us) {
+    if (!known || std::memcmp(peer, p, 6) != 0) return;
+    if (!frames || now_us - window_us >= kWindowUS) {
+      frames = 0;
+      window_us = now_us;
+    }
+    if (++frames >= kBulkFrames) hold_until_us = now_us + kHoldUS;
+  }
+  bool keeps_out(const uint8_t *p, uint64_t now_us) const {
+    return known && std::memcmp(peer, p, 6) != 0 && now_us < hold_until_us;
+  }
+};
+
+inline bool want_promiscuous(bool asking_tx_ba, bool agreed_tx_ba, bool any_rx_ba,
+                             bool peer_station_active = false,
+                             bool same_channel_station = false) {
+  /* On the station's own channel IN_PROMISC steals the station's unicast
+   * encrypted frames (status 0x071b, no hardware ACK; ForbiddenItlwm iface108). */
+  if (same_channel_station) return false;
+  if (asking_tx_ba) return true;
+  if (agreed_tx_ba || any_rx_ba || peer_station_active) return false;
+  return true;
+}
+
+/* Bounded receive windows (<= 250 ms every kRetryAsks once ask #2 is sent,
+ * gated on the peer not being scheduled off-channel) when the Wi-Fi station
+ * shares the listener's channel: iOS can answer ADDBA with a non-AWDL BSSID
+ * (ForbiddenItlwm PR #47), which ACCEPT_GRP alone filters out, and on 2.4 GHz
+ * channel 6 iOS spends up to 6 contiguous slots (384 ms) off-channel on 149 so
+ * a single one-shot 250 ms window on ask #2 can land inside an off-channel gap
+ * before the peer schedule phase calibrates. */
+struct SameChannelProbe {
+  static constexpr uint64_t kWindowUS = 250000;
+  static constexpr unsigned kRetryAsks = 4;
+  uint8_t tried_token = 0;
+  unsigned last_bucket = ~0u;
+  uint64_t until_us = 0;
+
+  void reset() {
+    last_bucket = ~0u;
+    until_us = 0;
+  }
+
+  bool active(bool same_channel_sta, bool asking_tx_ba, uint8_t token, unsigned asks,
+              uint64_t now_us, bool peer_away = false) {
+    if (!same_channel_sta || !asking_tx_ba) {
+      until_us = 0;
+      if (!asking_tx_ba) last_bucket = ~0u;
       return false;
     }
-    if (now_us - last_check_us < kBaFilterCheckUS) return false;
-    const uint32_t delta = frames - last_frames;
-    last_check_us = now_us;
-    last_frames = frames;
-    if (!off) {
-      quiet_checks = 0;
-      if (delta < kBaFilterBusyFrames) return false;
-      off = true;
-      return true;
+    if (last_bucket != ~0u && token != tried_token) {
+      last_bucket = ~0u;
+      until_us = 0;
     }
-    if (delta >= kBaFilterQuietFrames) {
-      quiet_checks = 0;
-      return false;
+    if (peer_away) return false;
+    if (asks >= 2) {
+      const unsigned bucket = (asks - 2) / kRetryAsks;
+      if (bucket != last_bucket) {
+        last_bucket = bucket;
+        tried_token = token;
+        until_us = now_us + kWindowUS;
+      }
     }
-    if (++quiet_checks < kBaFilterQuietChecks) return false;
-    quiet_checks = 0;
-    off = false;
-    return true;
+    return until_us > now_us;
   }
 };
 
@@ -314,80 +419,13 @@ struct UnicastRetry {
   }
 };
 
-/* Unicast data rate ladder: legacy 24, HT MCS 4, 5, 7 (20 MHz, 1 stream),
- * then VHT 80 MHz 2 streams MCS 4, 7 and 8 (with LDPC + SGI) while on 80 MHz.
- * Down after a window of 16 with over 20% failures (or immediately after 4
- * consecutive failures / an abandoned frame, #91), up after one with under 5%. */
-constexpr uint8_t kRateMcs[7] = {0, 4, 5, 7, 4, 7, 8};
-struct RateLadder {
-  unsigned step = 0;
-  uint32_t ok = 0, failed = 0, consec_fail = 0, ups = 0, downs = 0;
-  void note(bool acked, bool wide80) {
-    const unsigned top = wide80 ? 7u : 4u;
-    if (acked) {
-      ++ok;
-      consec_fail = 0;
-    } else {
-      ++failed;
-      if (++consec_fail >= 4 && step > 0) {
-        --step;
-        ++downs;
-        ok = failed = consec_fail = 0;
-        return;
-      }
-    }
-    const uint32_t window = ok + failed;
-    if (window < 16) return;
-    if (failed * 5 > window && step > 0) {
-      --step;
-      ++downs;
-    } else if (failed * 20 < window && step + 1 < top) {
-      ++step;
-      ++ups;
-    }
-    if (step >= top) step = top - 1;
-    ok = failed = consec_fail = 0;
-  }
-  /* A unicast data frame timed out across all retries: drop quickly so a
-   * stalled link (e.g. TCP ACKs failing at VHT80 MCS 8, #91) recovers
-   * immediately instead of waiting for 16 first-attempt frames. */
-  void note_give_up() {
-    if (step > 0) {
-      step = step > 2 ? step - 2 : 0u;
-      ++downs;
-    }
-    ok = failed = consec_fail = 0;
-  }
-};
-
-/* On 80 MHz with strong close-range RSSI from the peer's AWDL sync frames,
- * seed the rate ladder directly into VHT80 2SS (step 4 = MCS 4 at >= -54 dBm,
- * step 5 = MCS 7 at >= -46 dBm) so the very first transfer starts fast;
- * weak signal or 20/40 MHz keeps the conservative base_step. */
-inline unsigned rssi_initial_rate_step(int dbm, bool wide80, unsigned base_step) {
-  if (!wide80 || dbm <= -120) return base_step;
-  unsigned want = base_step;
-  if (dbm >= -46) want = 5u;
-  else if (dbm >= -54) want = 4u;
-  return want > base_step ? want : base_step;
-}
-
-/* Per-retry rate fallback (#91): when a unicast data frame (such as a TCP ACK)
- * fails at a high MCS, step down on retry 1 and fall back to robust Legacy 24
- * (step 0) on retry 2+ so brief SNR dips never stall a transfer into HTTP 408. */
-inline unsigned retry_rate_step(unsigned current_step, unsigned attempts) {
-  if (attempts == 0) return current_step;
-  if (attempts == 1) return current_step > 2 ? current_step - 2 : 0u;
-  return 0u;
-}
-
-
 /* ---- Sending with Block Ack (experimental --aggregate), from ForbiddenItlwm's
  * include/AWDLBlockAck.hpp. */
 
-/* Asks `peer` for a session to send to it: immediate, no A-MSDU, no timeout. */
+/* Asks `peer` for a session to send to it: immediate, optionally A-MSDU, no timeout. */
 inline size_t build_addba_request(uint8_t *out, const uint8_t *peer, const uint8_t *own, const uint8_t *bssid,
-                                  uint8_t token, uint8_t tid, uint16_t window, uint16_t start_seq, uint16_t seq) {
+                                  uint8_t token, uint8_t tid, uint16_t window, uint16_t start_seq, uint16_t seq,
+                                  bool request_amsdu = false) {
   std::memset(out, 0, kAddbaResponseLength);
   out[0] = 0xd0;
   std::memcpy(out + 4, peer, 6);
@@ -399,7 +437,8 @@ inline size_t build_addba_request(uint8_t *out, const uint8_t *peer, const uint8
   out[24] = 3; /* Block Ack */
   out[25] = 0; /* ADDBA request */
   out[26] = token;
-  const uint16_t params = static_cast<uint16_t>(2u | unsigned(tid & 7) << 2 | unsigned(window) << 6);
+  const uint16_t params = static_cast<uint16_t>((request_amsdu ? 1u : 0u) | 2u |
+                                                unsigned(tid & 7) << 2 | unsigned(window) << 6);
   out[27] = static_cast<uint8_t>(params);
   out[28] = static_cast<uint8_t>(params >> 8);
   const uint16_t start = static_cast<uint16_t>(start_seq << 4);
@@ -411,7 +450,7 @@ inline size_t build_addba_request(uint8_t *out, const uint8_t *peer, const uint8
 struct AddbaAnswer {
   uint8_t token, tid;
   uint16_t status, window;
-  bool immediate;
+  bool immediate, amsdu;
 };
 /* The peer's answer to our request: category 3, action 1, to `own`. */
 inline bool parse_addba_answer(const uint8_t *f, size_t length, const uint8_t *own, AddbaAnswer *out) {
@@ -422,6 +461,7 @@ inline bool parse_addba_answer(const uint8_t *f, size_t length, const uint8_t *o
   out->tid = static_cast<uint8_t>((params >> 2) & 15u);
   out->window = params >> 6;
   out->immediate = params & 2u;
+  out->amsdu = params & 1u;
   return true;
 }
 

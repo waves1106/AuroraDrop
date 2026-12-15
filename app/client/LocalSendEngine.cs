@@ -28,7 +28,7 @@ namespace NekoDrop;
 /// ids and "lsr:" request ids, so the radar, requests and send window need no
 /// LocalSend-specific code.
 /// </summary>
-public sealed class LocalSendEngine : IDisposable
+public sealed class LocalSendEngine : IShareProtocol
 {
     public const string PeerPrefix = "ls:";
     public const string ReqPrefix = "lsr:";
@@ -49,7 +49,7 @@ public sealed class LocalSendEngine : IDisposable
 
     readonly object _lock = new();
     string _alias = Environment.MachineName;
-    string _saveFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "nekodrop");
+    string _saveFolder = ReceiveFolders.Default;
     bool _enabled, _discoverable = true, _looking, _disposed, _running;
     X509Certificate2? _cert;
     string _fingerprint = "";
@@ -58,7 +58,6 @@ public sealed class LocalSendEngine : IDisposable
     Socket? _udp;
     Timer? _timer;
     DateTime _lastAnnounce = DateTime.MinValue;
-    HttpClient? _http;
 
     sealed class Peer
     {
@@ -76,7 +75,7 @@ public sealed class LocalSendEngine : IDisposable
         public string BaseUrl => $"{(Https ? "https" : "http")}://{(Address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{Address}]" : Address.ToString())}:{Port}";
     }
 
-    sealed class RxFile
+    internal sealed class RxFile
     {
         public required string Id;
         public required string Name;
@@ -86,6 +85,17 @@ public sealed class LocalSendEngine : IDisposable
         public long Done;
         public bool Finished;
         public string? SavedName;
+        bool _uploading;
+
+        // Call under the engine lock, together with session and token validation.
+        internal bool TryBeginUpload()
+        {
+            if (_uploading) return false;
+            _uploading = true;
+            return true;
+        }
+
+        internal void EndUpload() => _uploading = false;
     }
 
     sealed class RxSession
@@ -167,21 +177,6 @@ public sealed class LocalSendEngine : IDisposable
             _run = new CancellationTokenSource();
             ct = _run.Token;
             _running = true;
-            _http = new HttpClient(new SocketsHttpHandler
-            {
-                /* Members use self-signed certificates; the fingerprint, not a CA, says who they are.
-                 * A receiver also demands ours as a client certificate (how it learns the
-                 * sender's fingerprint) and drops the TLS handshake without one: the
-                 * official Android app does (OnePlus, protocol 2.2). */
-                SslOptions = new SslClientAuthenticationOptions
-                {
-                    RemoteCertificateValidationCallback = (_, _, _, _) => true,
-                    ClientCertificates = new X509CertificateCollection { _cert! },
-                    LocalCertificateSelectionCallback = (_, _, _, _, _) => _cert!,
-                },
-                ConnectTimeout = TimeSpan.FromSeconds(4),
-                PooledConnectionLifetime = TimeSpan.FromMinutes(1),
-            }) { Timeout = Timeout.InfiniteTimeSpan };
         }
         try
         {
@@ -211,7 +206,7 @@ public sealed class LocalSendEngine : IDisposable
             Say($"UDP {Port} unavailable ({e.SocketErrorCode}); other LocalSend devices may not see this PC");
         }
         _timer = new Timer(_ => Tick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
-        Say($"on: \"{_alias}\", fingerprint {_fingerprint[..12]}...");
+        Say("LocalSend ready");
         Announce();
     }
 
@@ -234,8 +229,7 @@ public sealed class LocalSendEngine : IDisposable
         try { _tcp?.Stop(); } catch (Exception) { }
         try { _udp?.Dispose(); } catch (Exception) { }
         _timer?.Dispose();
-        _http?.Dispose();
-        _tcp = null; _udp = null; _timer = null; _http = null;
+        _tcp = null; _udp = null; _timer = null;
         foreach (var id in _peers.Keys)
             if (_peers.TryRemove(id, out var p)) Emit(new JsonObject { ["event"] = "peer_gone", ["id"] = p.Id });
         Say("off");
@@ -278,8 +272,14 @@ public sealed class LocalSendEngine : IDisposable
             using var rsa = RSA.Create(2048);
             var req = new CertificateRequest("CN=nekodrop LocalSend", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             using var made = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-            File.WriteAllBytes(path, made.Export(X509ContentType.Pfx));
+            var pfx = made.Export(X509ContentType.Pfx);
+            try { Identity.WritePrivateFile(path, pfx); }
+            finally { CryptographicOperations.ZeroMemory(pfx); }
             cert = new X509Certificate2(path, (string?)null, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
+        }
+        else
+        {
+            Identity.LockToCurrentUser(path);
         }
         _cert = cert;
         _fingerprint = Convert.ToHexString(SHA256.HashData(cert.RawData));
@@ -369,31 +369,50 @@ public sealed class LocalSendEngine : IDisposable
             catch (ObjectDisposedException) { return; }
             catch (SocketException) { continue; }
             if (r.RemoteEndPoint is not IPEndPoint from) continue;
-            JsonObject? o;
-            try { o = JsonNode.Parse(buf.AsSpan(0, r.ReceivedBytes)) as JsonObject; }
-            catch (JsonException) { continue; }
-            if (o is null) continue;
-            var peer = Remember(o, from.Address);
-            if (peer is null) continue;
-            if ((bool?)o["announce"] == true || (bool?)o["announcement"] == true) _ = AnswerAnnounceAsync(peer, ct);
+            try
+            {
+                if (JsonNode.Parse(buf.AsSpan(0, r.ReceivedBytes)) is not JsonObject info) continue;
+                // Materialize the properties before updating the roster. A
+                // JsonObject can reject duplicate keys on its first access.
+                var announce = Announces(info);
+                var peer = Remember(info, from.Address);
+                if (announce && peer is not null) _ = AnswerAnnounceAsync(peer, ct);
+            }
+            catch (Exception e) when (e is JsonException or ArgumentException) { /* Ignore this datagram. */ }
         }
     }
+
+    static string? ReadString(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    internal static bool Announces(JsonObject info) =>
+        IsTrue(info["announce"]) || IsTrue(info["announcement"]);
+
+    static bool IsTrue(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
     /// <summary>A member's info (announcement, register, prepare-upload) as a peer; null for ourselves or junk.</summary>
     Peer? Remember(JsonObject o, IPAddress from)
     {
-        var fp = (string?)o["fingerprint"];
+        var fp = ReadString(o["fingerprint"]);
         if (string.IsNullOrWhiteSpace(fp) || fp.Length > 256 || string.Equals(fp, _fingerprint, StringComparison.OrdinalIgnoreCase)) return null;
         if (from.IsIPv4MappedToIPv6) from = from.MapToIPv4();
         var now = DateTime.UtcNow;
-        var p = _peers.GetOrAdd(fp, _ => new Peer { Fingerprint = fp, Address = from });
+        var protocol = ReadString(o["protocol"]);
+        if (protocol is null && o["protocol"] is not null) return null;
+        if (!IsSecurePeer(protocol,fp)) return null;
+        const bool wantsHttps = true;
+        var isNew = false;
+        var p = _peers.GetOrAdd(fp, _ => { isNew = true; return new Peer { Fingerprint = fp, Address = from, Https = wantsHttps }; });
+        // Refuse unauthenticated announcement/register attempts to downgrade an existing HTTPS peer to plaintext HTTP.
+        if (!isNew && p.Https && !wantsHttps) return null;
         p.Address = from;
         p.LastSeen = now;
-        p.Alias = Trim((string?)o["alias"], "LocalSend");
-        p.Model = Trim((string?)o["deviceModel"], "");
-        p.Type = Trim((string?)o["deviceType"], "desktop");
+        p.Alias = Trim(ReadString(o["alias"]), "LocalSend");
+        p.Model = Trim(ReadString(o["deviceModel"]), "");
+        p.Type = Trim(ReadString(o["deviceType"]), "desktop");
         if (o["port"] is JsonValue pv && pv.TryGetValue<int>(out var port) && port is > 0 and < 65536) p.Port = port;
-        if ((string?)o["protocol"] is { } proto) p.Https = !string.Equals(proto, "http", StringComparison.OrdinalIgnoreCase);
+        if (protocol is not null) p.Https = wantsHttps;
         var where = $"{p.Address}:{p.Port} {(p.Https ? "https" : "http")}";
         if (p.Where != where)
         {
@@ -425,10 +444,9 @@ public sealed class LocalSendEngine : IDisposable
 
     async Task AnswerAnnounceAsync(Peer peer, CancellationToken ct)
     {
-        var http = _http;
-        if (http is null) return;
         try
         {
+            using var http = CreatePeerClient(peer.Fingerprint);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(5));
             using var body = new StringContent(Info().ToJsonString(), Encoding.UTF8, "application/json");
@@ -580,7 +598,7 @@ public sealed class LocalSendEngine : IDisposable
         }
         var info = o["info"] as JsonObject ?? new JsonObject();
         var peer = Remember(info, remote);
-        var sender = peer?.Alias ?? Trim((string?)info["alias"], "LocalSend");
+        var sender = peer?.Alias ?? Trim(ReadString(info["alias"]), "LocalSend");
         var model = peer is null ? "LocalSend" : ModelLabel(peer);
 
         var files = new Dictionary<string, RxFile>();
@@ -589,7 +607,7 @@ public sealed class LocalSendEngine : IDisposable
         {
             if (node is not JsonObject f || files.Count >= 10000) continue;
             var id = (string?)f["id"] ?? key;
-            var name = SanitizeFileName((string?)f["fileName"] ?? "file");
+            var name = IncomingFileName.Sanitize((string?)f["fileName"] ?? "file");
             long size = 0;
             if (f["size"] is JsonValue sv) sv.TryGetValue(out size);
             if (size < 0 || string.IsNullOrEmpty(id) || files.ContainsKey(id)) continue;
@@ -607,13 +625,13 @@ public sealed class LocalSendEngine : IDisposable
             Files = files,
             Folder = folder,
         };
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_lock)
         {
             if (_session is not null) return (409, null);
             _session = session; /* held while the user decides, so a second sender gets 409 */
+            _decisions[requestId] = tcs;
         }
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _decisions[requestId] = tcs;
         Say($"{sender} ({remote}) asks to send {files.Count} file(s), {session.Total} bytes");
         Emit(new JsonObject
         {
@@ -630,39 +648,67 @@ public sealed class LocalSendEngine : IDisposable
         bool accepted;
         try { accepted = await tcs.Task.WaitAsync(AskTimeout, ct); }
         catch (TimeoutException) { accepted = false; }
+        catch (OperationCanceledException)
+        {
+            EndSession(session, "cancelled");
+            throw;
+        }
         finally { _decisions.TryRemove(requestId, out _); }
         if (!accepted)
         {
-            lock (_lock) if (_session == session) _session = null;
-            Emit(new JsonObject { ["event"] = "lost", ["id"] = requestId, ["reason"] = "declined" });
+            EndSession(session, "declined");
             return (403, null);
         }
-        Directory.CreateDirectory(folder);
-        session.LastActivity = DateTime.UtcNow;
-        var tokens = new JsonObject();
-        foreach (var f in files.Values) tokens[f.Id] = f.Token;
-        Emit(new JsonObject { ["event"] = "incoming", ["id"] = requestId, ["done"] = 0.0, ["total"] = (double)session.Total });
-        /* Nothing to transfer (all empty files): store them now. */
-        if (files.Values.All(f => f.Size == 0))
+        try
         {
-            foreach (var f in files.Values) Save(session, f, null);
-            Finish(session);
-            return (204, null);
+            ct.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(folder);
+            lock (_lock)
+            {
+                if (_session != session) return (403, null);
+                session.LastActivity = DateTime.UtcNow;
+            }
+            Emit(new JsonObject { ["event"] = "incoming", ["id"] = requestId, ["done"] = 0.0, ["total"] = (double)session.Total });
+            /* Nothing to transfer (all empty files): store them now. */
+            if (files.Values.All(f => f.Size == 0))
+            {
+                foreach (var f in files.Values) Save(session, f, null, ct);
+                Finish(session);
+                return (204, null);
+            }
+            var tokens = new JsonObject();
+            foreach (var f in files.Values) tokens[f.Id] = f.Token;
+            return (200, new JsonObject { ["sessionId"] = session.SessionId, ["files"] = tokens });
         }
-        return (200, new JsonObject { ["sessionId"] = session.SessionId, ["files"] = tokens });
+        catch (OperationCanceledException)
+        {
+            EndSession(session, "cancelled");
+            throw;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Say($"prepare-upload could not save files: {e.Message}");
+            EndSession(session, e.Message);
+            return (500, null);
+        }
     }
 
     async Task<(int, JsonNode?)> UploadAsync(HttpReq r, IPAddress remote, CancellationToken ct)
     {
-        RxSession? s;
-        lock (_lock) s = _session;
         var q = r.Query;
         if (!q.TryGetValue("sessionId", out var sid) || !q.TryGetValue("fileId", out var fid) || !q.TryGetValue("token", out var token))
             return (400, null);
-        if (s is null || s.SessionId != sid || !s.From.Equals(remote) || !s.Files.TryGetValue(fid, out var file) ||
-            file.Token != token || file.Finished)
-            return (403, null);
-        if (_decisions.ContainsKey(s.RequestId)) return (409, null);
+        RxSession? s;
+        RxFile? file;
+        lock (_lock)
+        {
+            s = _session;
+            if (s is null || s.SessionId != sid || !s.From.Equals(remote) || !s.Files.TryGetValue(fid, out file) ||
+                file.Token != token || file.Finished)
+                return (403, null);
+            if (_decisions.ContainsKey(s.RequestId) || !file.TryBeginUpload())
+                return (409, null);
+        }
 
         var temp = Path.Combine(s.Folder, $".nekodrop-ls-{Guid.NewGuid():N}.part");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Cts.Token);
@@ -676,7 +722,7 @@ public sealed class LocalSendEngine : IDisposable
                 int n;
                 while ((n = await r.Body.ReadAsync(buf, linked.Token)) > 0)
                 {
-                    if (file.Done + n > file.Size) throw new InvalidDataException("more data than announced");
+                    if (n > file.Size - file.Done) throw new InvalidDataException("more data than announced");
                     await fs.WriteAsync(buf.AsMemory(0, n), linked.Token);
                     hash?.AppendData(buf, 0, n);
                     file.Done += n;
@@ -696,7 +742,7 @@ public sealed class LocalSendEngine : IDisposable
                 file.Done = 0;
                 return (422, null);
             }
-            Save(s, file, temp);
+            Save(s, file, temp, linked.Token);
             Emit(new JsonObject { ["event"] = "incoming", ["id"] = s.RequestId, ["done"] = (double)s.Done, ["total"] = (double)s.Total });
             bool all;
             lock (_lock) all = s.Files.Values.All(f => f.Finished);
@@ -714,14 +760,20 @@ public sealed class LocalSendEngine : IDisposable
             }
             return (500, null);
         }
+        finally
+        {
+            lock (_lock) file.EndUpload();
+        }
     }
 
-    void Save(RxSession s, RxFile f, string? temp)
+    void Save(RxSession s, RxFile f, string? temp, CancellationToken ct)
     {
         lock (_lock)
         {
+            ct.ThrowIfCancellationRequested();
+            if (_session != s) throw new OperationCanceledException("receive session ended");
             var dst = UniqueFilePath(s.Folder, f.Name);
-            if (temp is null) File.WriteAllBytes(dst, []);
+            if (temp is null) { using var empty = File.Open(dst, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
             else File.Move(temp, dst);
             f.SavedName = Path.GetFileName(dst);
             f.Finished = true;
@@ -756,10 +808,113 @@ public sealed class LocalSendEngine : IDisposable
 
     // -------------------------------------------------------------------- send
 
+    public void SendUrls(string id, string peerId, IReadOnlyList<string> urls)
+    {
+        var fp = peerId.StartsWith(PeerPrefix, StringComparison.Ordinal) ? peerId[PeerPrefix.Length..] : peerId;
+        if (!_running || !_peers.TryGetValue(fp, out var peer))
+        {
+            Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "peer_gone" });
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        _sends[id] = (cts, peer);
+        _ = Task.Run(async () =>
+        {
+            try { await SendUrlsAsync(id, peer, urls, cts.Token); }
+            catch (OperationCanceledException)
+            {
+                Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "cancelled" });
+            }
+            catch (Exception e)
+            {
+                Say($"send url to {peer.Alias} failed: {Describe(e)}");
+                var reason = SendFailureReason(e);
+                Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = reason });
+            }
+            finally { _sends.TryRemove(id, out _); }
+        });
+    }
+
+    async Task SendUrlsAsync(string id, Peer peer, IReadOnlyList<string> urls, CancellationToken ct)
+    {
+        using var http = CreatePeerClient(peer.Fingerprint);
+        var items = urls.Select((url, index) => (Url: url, Index: index))
+            .Where(item => SendRules.IsSendableUrl(item.Url))
+            .Select(item => (item.Url, item.Index, Bytes: Encoding.UTF8.GetBytes(item.Url))).ToList();
+        if (items.Count == 0) throw new InvalidOperationException("nothing to send");
+        var ids = items.Select(_ => Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant()).ToList();
+        var filesObj = new JsonObject();
+        for (int i = 0; i < items.Count; i++)
+        {
+            filesObj[ids[i]] = new JsonObject
+            {
+                ["id"] = ids[i],
+                ["fileName"] = $"{ids[i]}.txt",
+                ["size"] = items[i].Bytes.Length,
+                ["fileType"] = "text/plain",
+                ["preview"] = items[i].Url,
+            };
+        }
+        var prepare = new JsonObject { ["info"] = Info(), ["files"] = filesObj };
+        Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "asking" });
+        Say($"asking {peer.Alias} ({peer.Address}) to take {items.Count} link(s)");
+
+        string receiverUrl;
+        string sessionId;
+        JsonObject tokens;
+        using (var askCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            askCts.CancelAfter(TimeSpan.FromMinutes(3));
+            using var resp = await PostPrepareAsync(http, peer, prepare.ToJsonString(), askCts.Token);
+            switch ((int)resp.StatusCode)
+            {
+                case 200: break;
+                case 204:
+                    CompleteSend(id, peer, items.Select(item => item.Index).ToArray(), urls.Count, 0);
+                    return;
+                case 403:
+                    Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "declined" });
+                    return;
+                case 401: throw new InvalidOperationException(L.T("ls.err.pin"));
+                case 409: throw new InvalidOperationException(L.T("ls.err.busy"));
+                default: throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}");
+            }
+            receiverUrl = GetReceiverBaseUrl(resp.RequestMessage!.RequestUri!);
+            var answer = JsonNode.Parse(await resp.Content.ReadAsStringAsync(askCts.Token)) as JsonObject;
+            sessionId = (string?)answer?["sessionId"] ?? throw new InvalidDataException("no sessionId");
+            tokens = answer?["files"] as JsonObject ?? new JsonObject();
+        }
+
+        // Some receivers (or older clients) ask for /upload even when preview was provided.
+        var sentItems = new List<int>();
+        long sentBytes = 0;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (ReadString(tokens[ids[i]]) is not { } token) continue;
+                var url = $"{receiverUrl}/api/localsend/v2/upload?sessionId={Uri.EscapeDataString(sessionId)}" +
+                          $"&fileId={Uri.EscapeDataString(ids[i])}&token={Uri.EscapeDataString(token)}";
+                using var content = new ByteArrayContent(items[i].Bytes);
+                using var resp = await http.PostAsync(url, content, ct);
+                if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"upload link: HTTP {(int)resp.StatusCode}");
+                sentItems.Add(items[i].Index);
+                sentBytes += items[i].Bytes.Length;
+            }
+        }
+        catch
+        {
+            await NotifyCancelAsync(http, receiverUrl, sessionId);
+            throw;
+        }
+        CompleteSend(id, peer, sentItems, urls.Count, sentBytes);
+    }
+
     public void SendFiles(string id, string peerId, IReadOnlyList<string> files)
     {
         var fp = peerId.StartsWith(PeerPrefix, StringComparison.Ordinal) ? peerId[PeerPrefix.Length..] : peerId;
-        if (!_peers.TryGetValue(fp, out var peer) || _http is null)
+        if (!_running || !_peers.TryGetValue(fp, out var peer))
         {
             Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "peer_gone" });
             return;
@@ -777,7 +932,7 @@ public sealed class LocalSendEngine : IDisposable
             {
                 Say($"send to {peer.Alias} failed: {Describe(e)}");
                 /* A connection-level failure gets a plain sentence, not .NET's "An error occurred while sending the request". */
-                var reason = e is HttpRequestException { StatusCode: null } or IOException ? L.T("ls.err.unreachable") : e.Message;
+                var reason = SendFailureReason(e);
                 Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = reason });
             }
             finally { _sends.TryRemove(id, out _); }
@@ -786,8 +941,10 @@ public sealed class LocalSendEngine : IDisposable
 
     async Task SendAsync(string id, Peer peer, IReadOnlyList<string> paths, CancellationToken ct)
     {
-        var http = _http ?? throw new InvalidOperationException("LocalSend is off");
-        var infos = paths.Select(p => new FileInfo(p)).Where(f => f.Exists).ToList();
+        using var http = CreatePeerClient(peer.Fingerprint);
+        var selected = paths.Select((path, index) => (File: new FileInfo(path), Index: index))
+            .Where(item => item.File.Exists).ToArray();
+        var infos = selected.Select(item => item.File).ToList();
         if (infos.Count == 0) throw new FileNotFoundException("nothing to send");
         var ids = infos.Select(_ => Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant()).ToList();
         var filesObj = new JsonObject();
@@ -811,6 +968,7 @@ public sealed class LocalSendEngine : IDisposable
         Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "asking" });
         Say($"asking {peer.Alias} ({peer.Address}) to take {infos.Count} file(s)");
 
+        string receiverUrl;
         string sessionId;
         JsonObject tokens;
         using (var askCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -821,7 +979,8 @@ public sealed class LocalSendEngine : IDisposable
             {
                 case 200: break;
                 case 204:
-                    Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "sent", ["done"] = 0.0, ["total"] = 0.0 });
+                    CompleteSend(id, peer, infos.All(f => f.Length == 0)
+                        ? selected.Select(item => item.Index).ToArray() : [], paths.Count, 0);
                     return;
                 case 403:
                     Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "declined" });
@@ -830,21 +989,24 @@ public sealed class LocalSendEngine : IDisposable
                 case 409: throw new InvalidOperationException(L.T("ls.err.busy"));
                 default: throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}");
             }
+            receiverUrl = GetReceiverBaseUrl(resp.RequestMessage!.RequestUri!);
             var answer = JsonNode.Parse(await resp.Content.ReadAsStringAsync(askCts.Token)) as JsonObject;
             sessionId = (string?)answer?["sessionId"] ?? throw new InvalidDataException("no sessionId");
             tokens = answer?["files"] as JsonObject ?? new JsonObject();
         }
 
-        var total = infos.Sum(f => f.Length);
+        var accepted = ids.Select(fileId => ReadString(tokens[fileId])).ToArray();
+        var total = infos.Where((_, i) => accepted[i] is not null).Sum(f => f.Length);
         long before = 0;
         var lastTick = 0L;
+        var sentItems = new List<int>();
         try
         {
             for (int i = 0; i < infos.Count; i++)
             {
                 /* The receiver may take only some of the files: those without a token. */
-                if ((string?)tokens[ids[i]] is not { } token) { before += infos[i].Length; continue; }
-                var url = $"{peer.BaseUrl}/api/localsend/v2/upload?sessionId={Uri.EscapeDataString(sessionId)}" +
+                if (accepted[i] is not { } token) continue;
+                var url = $"{receiverUrl}/api/localsend/v2/upload?sessionId={Uri.EscapeDataString(sessionId)}" +
                           $"&fileId={Uri.EscapeDataString(ids[i])}&token={Uri.EscapeDataString(token)}";
                 var start = before;
                 await using var fs = new FileStream(infos[i].FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -857,58 +1019,101 @@ public sealed class LocalSendEngine : IDisposable
                 });
                 using var resp = await http.PostAsync(url, content, ct);
                 if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"upload of {infos[i].Name}: HTTP {(int)resp.StatusCode}");
+                sentItems.Add(selected[i].Index);
                 before += infos[i].Length;
             }
         }
-        catch (OperationCanceledException)
+        catch
         {
-            try
-            {
-                using var c = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                using var r = await http.PostAsync($"{peer.BaseUrl}/api/localsend/v2/cancel?sessionId={Uri.EscapeDataString(sessionId)}", null, c.Token);
-            }
-            catch (Exception) { }
+            await NotifyCancelAsync(http, receiverUrl, sessionId);
             throw;
         }
-        Say($"sent {infos.Count} file(s), {total} bytes to {peer.Alias}");
-        Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "sent", ["done"] = (double)total, ["total"] = (double)total });
+        CompleteSend(id, peer, sentItems, paths.Count, before);
     }
 
-    /// <summary>
-    /// prepare-upload, trying the other scheme once if the first got no answer at
-    /// all: a member announces "https" or "http", but one that turned encryption
-    /// off (or on) since, or announced it wrong, then still works. The scheme that
-    /// answered is kept for the uploads.
-    /// </summary>
-    async Task<HttpResponseMessage> PostPrepareAsync(HttpClient http, Peer peer, string json, CancellationToken ct)
+    void CompleteSend(string id, Peer peer, IReadOnlyCollection<int> sentItems, int requested, long bytes)
     {
+        Say($"sent {sentItems.Count}/{requested} item(s), {bytes} bytes to {peer.Alias}");
+        Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "sent",
+            ["done"] = (double)bytes, ["total"] = (double)bytes, ["allFilesSent"] = sentItems.Count == requested,
+            ["sentItems"] = new JsonArray(sentItems.Select(index => (JsonNode?)JsonValue.Create(index)).ToArray()) });
+    }
+
+    // IdnHost retains the interface identifier on scoped IPv6 addresses.
+    internal static string GetReceiverBaseUrl(Uri uri) =>
+        new UriBuilder(uri.Scheme, uri.IdnHost, uri.Port).ToString().TrimEnd('/');
+
+    static async Task NotifyCancelAsync(HttpClient http, string receiverUrl, string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+
         try
         {
-            using var body = new StringContent(json, Encoding.UTF8, "application/json");
-            return await http.PostAsync(peer.BaseUrl + "/api/localsend/v2/prepare-upload", body, ct);
+            // Cleanup needs its own timeout even if the transfer was cancelled.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var url = $"{receiverUrl}/api/localsend/v2/cancel?sessionId={Uri.EscapeDataString(sessionId)}";
+            using var response = await http.PostAsync(url, null, timeout.Token);
         }
-        catch (HttpRequestException first) when (!ct.IsCancellationRequested && first.StatusCode is null)
-        {
-            Say($"prepare-upload to {peer.BaseUrl} got no answer: {Describe(first)}; trying {(peer.Https ? "http" : "https")}");
-            peer.Https = !peer.Https;
-            try
-            {
-                using var body = new StringContent(json, Encoding.UTF8, "application/json");
-                var resp = await http.PostAsync(peer.BaseUrl + "/api/localsend/v2/prepare-upload", body, ct);
-                Say($"{peer.Alias} answers on {(peer.Https ? "https" : "http")}");
-                return resp;
-            }
-            catch (HttpRequestException second) when (!ct.IsCancellationRequested)
-            {
-                peer.Https = !peer.Https;
-                Say($"prepare-upload to {peer.Alias} failed both ways: {Describe(second)}");
-                throw new LocalSendUnreachable(first);
-            }
-        }
+        catch (Exception) { /* A cleanup failure must preserve the original transfer error. */ }
     }
 
-    /// <summary>The receiver's LocalSend did not answer at all (not running, asleep, or blocked).</summary>
-    sealed class LocalSendUnreachable(Exception inner) : Exception(L.T("ls.err.unreachable"), inner);
+
+    // Aurora requires pinned HTTPS for registration, preparation, upload and cancellation.
+    internal static bool IsSecurePeer(string? protocol,string fingerprint) =>
+        (protocol is null || protocol.Equals("https",StringComparison.OrdinalIgnoreCase)) &&
+        fingerprint.Length == 64 && fingerprint.All(char.IsAsciiHexDigit);
+
+    static async Task<HttpResponseMessage> PostPrepareAsync(HttpClient http, Peer peer, string json, CancellationToken ct)
+    {
+        if (!peer.Https) throw new AuthenticationException("LocalSend requires HTTPS");
+        using var request = new HttpRequestMessage(HttpMethod.Post, peer.BaseUrl + "/api/localsend/v2/prepare-upload")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+        return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    internal static bool MatchesPeerCertificate(string fingerprint, X509Certificate? certificate) =>
+        certificate is not null && string.Equals(
+            Convert.ToHexString(certificate.GetCertHash(HashAlgorithmName.SHA256)),
+            fingerprint, StringComparison.OrdinalIgnoreCase);
+
+    HttpClient CreatePeerClient(string fingerprint)
+    {
+        var cert = _cert ?? throw new InvalidOperationException("LocalSend is off");
+        // Each client is scoped to one advertised fingerprint, including its
+        // pooled connections and the prepare, upload and cancel requests.
+        return new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            ConnectTimeout = TimeSpan.FromSeconds(4),
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                // Distinguish a rejected certificate from a server that does not speak TLS.
+                RemoteCertificateValidationCallback = (_, remote, _, _) => MatchesPeerCertificate(fingerprint, remote)
+                    ? true : throw new PeerCertificateMismatchException(),
+                ClientCertificates = new X509CertificateCollection { cert },
+                LocalCertificateSelectionCallback = (_, _, _, _, _) => cert,
+            },
+        }) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    sealed class PeerCertificateMismatchException() : AuthenticationException("LocalSend receiver certificate does not match its fingerprint");
+
+    static bool IsPeerCertificateMismatch(Exception? error)
+    {
+        for (; error is not null; error = error.InnerException)
+            if (error is PeerCertificateMismatchException) return true;
+        return false;
+    }
+
+    static string SendFailureReason(Exception error)
+    {
+        if (IsPeerCertificateMismatch(error)) return L.T("ls.err.identity");
+        return error is HttpRequestException { StatusCode: null } or IOException
+            ? L.T("ls.err.unreachable") : error.Message;
+    }
 
     /// <summary>An exception and its inner ones, for the log (.NET's outer HTTP message alone says nothing).</summary>
     static string Describe(Exception e)
@@ -940,25 +1145,17 @@ public sealed class LocalSendEngine : IDisposable
 
     // ------------------------------------------------------------------ helpers
 
-    internal static string SanitizeFileName(string name)
-    {
-        var leaf = Path.GetFileName(name.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar));
-        foreach (var bad in Path.GetInvalidFileNameChars()) leaf = leaf.Replace(bad, '_');
-        leaf = leaf.Trim().TrimEnd('.');
-        if (leaf.Length > 200) leaf = leaf[..150] + Path.GetExtension(leaf);
-        return string.IsNullOrWhiteSpace(leaf) || leaf is "." or ".." ? "file" : leaf;
-    }
-
     static string UniqueFilePath(string dir, string name)
     {
+        static bool Occupied(string path) => File.Exists(path) || Directory.Exists(path);
         var path = Path.Combine(dir, name);
-        if (!File.Exists(path)) return path;
+        if (!Occupied(path)) return path;
         var stem = Path.GetFileNameWithoutExtension(name);
         var ext = Path.GetExtension(name);
         for (int i = 1; i < 10000; i++)
         {
             var candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
-            if (!File.Exists(candidate)) return candidate;
+            if (!Occupied(candidate)) return candidate;
         }
         return Path.Combine(dir, $"{stem}_{Guid.NewGuid():N}{ext}");
     }

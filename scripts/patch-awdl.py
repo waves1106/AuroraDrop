@@ -462,6 +462,12 @@ patch_once(
     '\tclient->shm_rx_event = rx_ev;\n'
     '\tclient->shm_tx_event = tx_ev;\n'
     '\tclient->shm = shm;\n'
+    '\tEnterCriticalSection(&client->queue_lock);\n'
+    '\tif (client->count == 0 && client->slots) {\n'
+    '\t\tfree(client->slots);\n'
+    '\t\tclient->slots = NULL;\n'
+    '\t}\n'
+    '\tLeaveCriticalSection(&client->queue_lock);\n'
     '\tInterlockedExchange(&shm->rx.waiting, 1);\n'
     '\tMemoryBarrier();\n'
     '\tInterlockedExchange(&shm->client_ready, 1);\n'
@@ -472,10 +478,21 @@ patch_once(
 patch_once(
     radio_client_c,
     'try_open_shm(client, hello->reserved[0]);',
+    '\t\tif (header.type == RADIO_LINK_RX) {\n'
+    '\t\t\tqueue_frame(client, payload, header.length);\n'
+    '\t\t} else if (header.type == RADIO_LINK_HELLO &&\n'
+    '\t\t\t   header.length == sizeof(struct radio_link_hello)) {\n'
+    '\t\t\tconst struct radio_link_hello *hello = (const void *) payload;\n'
     '\t\t\tclient->version = hello->version;\n'
     '\t\t\tclient->channel = hello->channel;\n'
     '\t\t\tclient->width_mhz = hello->width_mhz;\n'
     '\t\t\tSetEvent(client->hello_event);\n',
+    '\t\tif (header.type == RADIO_LINK_RX) {\n'
+    '\t\t\tif (!client->shm && client->slots)\n'
+    '\t\t\t\tqueue_frame(client, payload, header.length);\n'
+    '\t\t} else if (header.type == RADIO_LINK_HELLO &&\n'
+    '\t\t\t   header.length == sizeof(struct radio_link_hello)) {\n'
+    '\t\t\tconst struct radio_link_hello *hello = (const void *) payload;\n'
     '\t\t\tclient->version = hello->version;\n'
     '\t\t\tclient->channel = hello->channel;\n'
     '\t\t\tclient->width_mhz = hello->width_mhz;\n'
@@ -619,6 +636,8 @@ patch_once(
     '\t\t\t\tshm_write_bytes(ring->data, w + 4u, payload, length);\n'
     '\t\t\t\tMemoryBarrier();\n'
     '\t\t\t\tInterlockedExchange(&ring->write_pos, (LONG) (w + total));\n'
+    '\t\t\t\tif (client->shm_tx_event && InterlockedCompareExchange(&ring->waiting, 0, 1) == 1)\n'
+    '\t\t\t\t\tSetEvent(client->shm_tx_event);\n'
     '\t\t\t\treturn 0;\n'
     '\t\t\t}\n'
     '\t\t\tYieldProcessor();\n'
@@ -1270,7 +1289,7 @@ patch_once(
 )
 patch_once(
     main_c,
-    'fixed AWDL address',
+    'a:c:nrs:lj:HM:v',
     '\twhile ((option = getopt(argc, argv, "c:nrs:lj:HM:v")) != -1) {\n',
     '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:v")) != -1) {\n',
     'main.c getopt -a',
@@ -1296,3 +1315,66 @@ patch_once(
     '\t\t\t\t"[-s 1|2] [-l] [-j us] [-v] "\n',
     'main.c usage -a',
 )
+
+# Aurora adaptation of #411. Use only the handle we created. Never look up an
+# interface by display name, alias prefix, route, description or interface index.
+metric_helper = r'''static DWORD set_owned_metric(const struct host_if *host, ADDRESS_FAMILY family) {
+	if (!host->adapter || !host->session || !host->luid.Value)
+		return ERROR_INVALID_HANDLE;
+	NET_LUID current = {0};
+	host->api.GetAdapterLUID(host->adapter, &current);
+	if (current.Value != host->luid.Value)
+		return ERROR_INVALID_HANDLE;
+	MIB_IPINTERFACE_ROW row;
+	InitializeIpInterfaceEntry(&row);
+	row.Family = family;
+	row.InterfaceLuid = current;
+	DWORD code = GetIpInterfaceEntry(&row);
+	if (code != NO_ERROR)
+		return code;
+	if (row.InterfaceLuid.Value != current.Value || row.Family != family)
+		return ERROR_INVALID_DATA;
+	if (!row.UseAutomaticMetric && row.Metric == 9999)
+		return NO_ERROR;
+	if (family == AF_INET)
+		row.SitePrefixLength = 0;
+	row.UseAutomaticMetric = FALSE;
+	row.Metric = 9999;
+	return SetIpInterfaceEntry(&row);
+}
+
+'''
+anchor = 'static DWORD configure_ip6(const struct host_if *host, const char **api) {'
+patch_once(host_if_c, 'static DWORD set_owned_metric(', anchor, metric_helper + anchor, 'metric bound to owned Wintun LUID')
+anchor = '\t/* Wintun raises the event only after a read has found its queue empty. */'
+patch_once(host_if_c, 'set_owned_metric(host, AF_INET6)', anchor,
+    r'''	/* A missing protocol family must not prevent AWDL startup. */
+	DWORD v4 = set_owned_metric(host, AF_INET);
+	DWORD v6 = set_owned_metric(host, AF_INET6);
+	if (v4 || v6)
+		fprintf(stderr, "awdl0 metric: IPv4 %lu IPv6 %lu\n", v4, v6);
+
+''' + anchor, 'dual-stack AWDL metric')
+
+# Iterate wire data as bytes; memcpy also handles unaligned Windows buffers.
+rt = root / 'upstream/owl/radiotap'
+patch_once(rt/'radiotap_iter.h', 'uint8_t *_next_bitmap', 'uint32_t *_next_bitmap',
+           'uint8_t *_next_bitmap', 'unaligned bitmap cursor')
+c = rt/'radiotap.c'
+text = c.read_text(encoding='utf8')
+if 'offsetof(struct ieee80211_radiotap_header, it_present)' not in text:
+    assert text.count('iterator->_next_bitmap++;') == 2
+    text = text.replace('iterator->_next_bitmap = &radiotap_header->it_present;',
+        'iterator->_next_bitmap = (uint8_t *)radiotap_header + offsetof(struct ieee80211_radiotap_header, it_present);')
+    text = text.replace('iterator->_next_bitmap++;', 'iterator->_next_bitmap += sizeof(uint32_t);')
+    text = text.replace('(unsigned long)iterator->', '(uintptr_t)iterator->')
+    text = text.replace('1<<IEEE80211_RADIOTAP_EXT', '1U<<IEEE80211_RADIOTAP_EXT').replace('1 << IEEE80211_RADIOTAP_EXT', '1U << IEEE80211_RADIOTAP_EXT')
+    text = text.replace('if (max_length < get_unaligned_le16', 'if (get_unaligned_le16(&radiotap_header->it_len) < sizeof(*radiotap_header) ||\n\t    max_length < get_unaligned_le16')
+    c.write_text(text,encoding='utf8')
+platform = rt/'platform.h'
+for bits in ('16','32'):
+    key = 'get_unaligned_le'+bits
+    before = '#define '+key+'(p)\tle'+bits+'_to_cpu(get_unaligned((uint'+bits+'_t *)(p)))'
+    impl = f'static inline uint{bits}_t {key}(const void *p)'
+    patch_once(platform, impl, before, '#include <string.h>\n'+impl+
+        f' {{ uint{bits}_t n; memcpy(&n, p, sizeof(n)); return le{bits}_to_cpu(n); }}', key)

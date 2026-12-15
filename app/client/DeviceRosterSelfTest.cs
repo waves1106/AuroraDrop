@@ -18,6 +18,7 @@ internal static class DeviceRosterSelfTest
             CheckAmbiguousNameDoesNotMerge();
             CheckAmbiguousNameIsNotAdopted();
             CheckPeerIdForOtherProtocols();
+            CheckLocalSendIcons();
             CheckAddressSpelling();
             Console.WriteLine("device roster self-test: ok");
             return 0;
@@ -139,5 +140,17 @@ internal static class DeviceRosterSelfTest
         DeviceRoster.Attach(devices, request);
         Check(devices.Count == 1 && ReferenceEquals(devices[0].Ask, request),
               "the same IPv6 address in another spelling did not match");
+    }
+
+    static void CheckLocalSendIcons()
+    {
+        var mac = new Device { Id = "m", Name = "PC", Model = "MacBookPro18,3" };
+        var phone = new Device { Id = "p", Name = "Phone", Model = "LocalSend · Android" };
+        foreach (var model in new[] { "LocalSend · Windows", "LocalSend · Computer" })
+        {
+            var pc = new Device { Id = "w", Name = "PC", Model = model };
+            Check(pc.DeviceKind == "desktop" && pc.Glyph == mac.Glyph, "a LocalSend PC does not have a computer icon");
+        }
+        Check(phone.DeviceKind == "phone" && phone.Glyph != mac.Glyph, "a LocalSend phone lost its phone icon");
     }
 }

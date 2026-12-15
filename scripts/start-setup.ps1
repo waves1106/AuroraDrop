@@ -5,6 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Setup,
       [string]$TempRoot='',
       [string]$Target="$env:ProgramFiles\AuroraDrop",
       [switch]$Install,[switch]$AllowServiceSwitch,[switch]$Elevated)
+throw 'System deployment is unavailable in the AuroraDrop 1.1.0 source release.'
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 . "$repo/installer/native-tools.ps1"

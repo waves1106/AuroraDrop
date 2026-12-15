@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0 — Aurora Glass (source release)
+
+- Move primary navigation and settings categories to the left. Refine device discovery, file selection, transfer history and plugin permissions.
+- Add light, dark and system appearance controls to the redesigned settings. Keep native spectrum effects, the sending orb and sound feedback.
+- Integrate the NekoDrop v2.9.0 foundation and selected fixes for service communication, configuration writes and protocol workers.
+- Check shared service ownership and bundled dependencies before installation. Retain offline TAP installation and narrow certificate cleanup to matching installation records.
+- Resolve updates against AuroraDrop releases and validate the selected installer against its GitHub asset digest.
+- Preserve previous layouts with retired helpers and offer a new directory for verified migrations. Refuse unsafe service permissions and ambiguous ownership.
+- Exclude Windows Apple ID sign-in and automatic renewal. Keep local identity import and fail closed when Contacts Only has no identity.
+- Exclude Xiaomi Share, Lyra, pairing and the associated managed dependency chain.
+- Publish source and checksums only. Windows installation, upgrades and binary distribution remain disabled.
+
+The changes to the installer are available for review. Full deployment and rollback remain unverified. See [known issues](docs/KNOWN-ISSUES.md).
+
 ## 1.0.2 — Aurora Harmony
 
 Stable public release. Developer Manual Acceptance reports 37/37 PASS; this is a human declaration, not generated automation output. Raw manual long-run timestamps and VM logs have not been independently corroborated.

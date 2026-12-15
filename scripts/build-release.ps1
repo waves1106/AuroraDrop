@@ -1,5 +1,6 @@
 ﻿# Compile a new candidate without installing it. Runtime redistribution is a separate audit.
 param([Parameter(Mandatory)][string]$RuntimeStage,[Parameter(Mandatory)][string]$Compiler,[Parameter(Mandatory)][string]$OutDir,[string]$FrozenNative='',[string]$OpenJpegSource='', [Parameter(Mandatory)][string]$TapBundle)
+throw 'AuroraDrop 1.1.0 is a source release. Windows installation and binary distribution are disabled.'
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 $OutDir=[IO.Path]::GetFullPath($OutDir)

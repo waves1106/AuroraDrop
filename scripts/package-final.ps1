@@ -3,6 +3,7 @@
 param([Parameter(Mandatory)][string]$RuntimeStage,[Parameter(Mandatory)][string]$Client,
  [Parameter(Mandatory)][string]$Service,[Parameter(Mandatory)][string]$Compiler,
  [Parameter(Mandatory)][string]$OutDir)
+throw 'AuroraDrop 1.1.0 is a source release. Windows installation and binary distribution are disabled.'
 $ErrorActionPreference='Stop'
 if(Test-Path -LiteralPath $OutDir){throw 'Preserve all previous outputs; choose a fresh directory'}
 $repo=Split-Path $PSScriptRoot -Parent

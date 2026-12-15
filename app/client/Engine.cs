@@ -107,29 +107,39 @@ public sealed class Engine
         psi.Environment["NEKODROP_SERVICE_ID"] = s.ServiceId; /* one device on the iPhone across restarts */
         if (s.MediaFormat == "original") psi.Environment["NEKODROP_MEDIA_MODE"] = "original";
         // Contacts Only: the Apple ID identity for installer\nekodrop_identity.py.
-        if (s.AppleIdOn && AppleId.Present)
-        {
-            psi.Environment["NEKODROP_IDENTITY"] = AppleId.Dir;
-            psi.Environment["NEKODROP_RECEIVE"] = s.Receive == "contacts" ? "contacts" : "everyone";
-        }
+        psi.Environment.Remove("NEKODROP_IDENTITY");
+        psi.Environment["NEKODROP_RECEIVE"] = s.Receive == "contacts" ? "contacts" : "everyone";
+        if (s.AppleIdOn && AppleIdentity.Present)
+            psi.Environment["NEKODROP_IDENTITY"] = AppleIdentity.Dir;
         return Process.Start(psi) ?? throw new InvalidOperationException("the engine did not start");
     }
 
+    readonly object _stdinLock = new();
+
     bool Send(JsonObject command)
     {
-        if (!Running) return false;
+        var proc = _process;
+        if (!Running || proc is null) return false;
         try
         {
-            _process!.StandardInput.WriteLine(command.ToJsonString());
-            _process.StandardInput.Flush();
+            var line = command.ToJsonString();
+            lock (_stdinLock)
+            {
+                if (!Running) return false;
+                proc.StandardInput.WriteLine(line);
+                proc.StandardInput.Flush();
+            }
             return true;
         }
-        catch (IOException) { return false; }
+        catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            return false;
+        }
     }
 
     public void Look(bool on) => Send(new JsonObject { ["do"] = "look", ["on"] = on });
-    public void DiscoveryHealth(bool reset=false) => Send(new JsonObject { ["do"] = "discovery-status", ["reset"] = reset });
     public bool Answer(string id, bool accept) => Send(new JsonObject { ["do"] = "answer", ["id"] = id, ["accept"] = accept });
+    public void DiscoveryHealth(bool reset=false) => Send(new JsonObject { ["do"] = "discovery-status", ["reset"] = reset });
     public void Cancel(string id) => Send(new JsonObject { ["do"] = "cancel", ["id"] = id });
 
     public bool SendFiles(string id, string peer, IEnumerable<string> files)
@@ -137,6 +147,13 @@ public sealed class Engine
         var list = new JsonArray();
         foreach (var f in files) list.Add(f);
         return Send(new JsonObject { ["do"] = "send", ["id"] = id, ["peer"] = peer, ["files"] = list });
+    }
+
+    public bool SendUrls(string id, string peer, IEnumerable<string> urls)
+    {
+        var list = new JsonArray();
+        foreach (var u in urls) list.Add(u);
+        return Send(new JsonObject { ["do"] = "send", ["id"] = id, ["peer"] = peer, ["urls"] = list });
     }
 
     public void Apply(Settings s) =>

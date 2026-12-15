@@ -21,6 +21,10 @@ public sealed class AuroraController : IDisposable
     readonly Action<string>? _cancel;
     readonly ObservableCollection<string> _files;
     readonly ObservableCollection<Device> _devices;
+    readonly System.Windows.Threading.Dispatcher _dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+    internal bool IsolatedEvidence { get; init; }
+    internal int SurfaceCreates { get; private set; }
+    internal int SurfaceReuses { get; private set; }
     readonly bool _preview;
     readonly List<AuroraRender> _surfaces=[];
     readonly List<AuroraRender> _idleSurfaces=[];
@@ -51,6 +55,7 @@ public sealed class AuroraController : IDisposable
     void LogFault(Exception e,string context) {
         var text=$"{DateTimeOffset.Now:O} {context}; ui={Ui}; picking={_picking}; surfaces={_surfaces.Count}; enabled={Options.Enabled}\n{e}";
         System.Diagnostics.Trace.WriteLine(text);FaultLogged?.Invoke(text);
+        if(IsolatedEvidence)return;
         try {var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AuroraDrop","Logs");Directory.CreateDirectory(dir);File.AppendAllText(Path.Combine(dir,"visual-"+DateTime.Now.ToString("yyyyMMdd")+".log"),text+Environment.NewLine);}catch(Exception loggingError){System.Diagnostics.Trace.WriteLine(loggingError);}
     }
     void RenderFault(Exception e) {
@@ -71,7 +76,10 @@ public sealed class AuroraController : IDisposable
         try{foreach(var surface in _surfaces){if(surface.AwaitingActivation||surface.Fade<=0)continue;var now=Environment.TickCount64;var frames=surface.Frames;if(!_surfaceHealth.TryGetValue(surface,out var previous)||frames!=previous.Frames)_surfaceHealth[surface]=(frames,now);else if(now-previous.ChangedAt>15000)throw new TimeoutException("No presented frames for 15 seconds while visible at "+surface.Bounds);if(now-surface.LastSettingsUpdateAt>15000)throw new TimeoutException("Renderer settings timer stopped at "+surface.Bounds);}}
         catch(Exception e){RenderFault(e);}
     }
-    static SolidColorBrush Ink => new(Color.FromRgb(27,35,55));
+    // The GPU orb has its own bright palette. The receiving surface follows
+    // the application independently of the system colour scheme.
+    bool DarkPanel => !_panelOrb && Theme.Dark;
+    SolidColorBrush Ink => new(DarkPanel ? Color.FromRgb(244,244,245) : Color.FromRgb(29,30,34));
     static SolidColorBrush Muted => new(Color.FromRgb(98,108,130));
 
     public long FrameCount => _surfaces.Sum(w => w.Frames);
@@ -104,6 +112,8 @@ public sealed class AuroraController : IDisposable
     }
     public void StartSend(string id,string peer,IEnumerable<string> files)
     {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess()) { var snapshot=files.ToArray(); _dispatcher.BeginInvoke(()=>StartSend(id,peer,snapshot)); return; }
         try { Adapter.StartSend(id,peer,files); }
         catch(Exception e) { RenderFault(e); }
     }
@@ -112,12 +122,13 @@ public sealed class AuroraController : IDisposable
         _openSend=openSend;Options=options;_files=files;_devices=devices;_answer=answer;_send=send;_cancel=cancel;_preview=preview;Resonance=new(options);
         _health.Tick+=(_,_)=>CheckHealth();_health.Start();
         Adapter.Changed+=Changed;
-        Adapter.Completed+=t=>Resonance.Completion(t.Id,timeline=>{t.CompletionFeedback=timeline;if(_current?.Id==t.Id&&!t.Hidden){if(_surfaces.Any(r=>r.AwaitingActivation))Activate(timeline,false);foreach(var r in _surfaces){r.SuppressBurst=!Options.Symphony.CompletionBurst;r.Symphony=timeline;}}},t.CompletedAt);
+        Adapter.Completed+=OnCompleted;
         _devices.CollectionChanged+=DevicesChanged;
         SystemEvents.DisplaySettingsChanged+=DisplayChanged;
         SystemEvents.SessionSwitch+=SessionChanged;
         SystemEvents.PowerModeChanged+=PowerChanged;
     }
+    void OnCompleted(AuroraTask t) { if (!_disposed) Resonance.Completion(t.Id,timeline=>{t.CompletionFeedback=timeline;if(!_disposed&&_current?.Id==t.Id&&!t.Hidden){if(_surfaces.Any(r=>r.AwaitingActivation))Activate(timeline,false);foreach(var r in _surfaces){r.SuppressBurst=!Options.Symphony.CompletionBurst;r.Symphony=timeline;}}},t.CompletedAt); }
     public bool RegisterKeys(string classic)
     {
         ShortcutError="";
@@ -139,19 +150,22 @@ public sealed class AuroraController : IDisposable
     }
 
     void DevicesChanged(object? sender,System.Collections.Specialized.NotifyCollectionChangedEventArgs e){if(Ui==UiPhase.SendReady)ShowSend();}
-    void DisplayChanged(object? s,EventArgs e)=>Application.Current.Dispatcher.BeginInvoke(()=>{if(_picking)return;var t=_current;var orb=_orb;Hide();if(t is not null){t.Hidden=false;Changed(t);}else if(orb)ShowSend(false);});
-    void SessionChanged(object sender,SessionSwitchEventArgs e){if(e.Reason==SessionSwitchReason.SessionLock)Application.Current.Dispatcher.BeginInvoke(Hide);}
-    void PowerChanged(object sender,PowerModeChangedEventArgs e){if(e.Mode==PowerModes.Suspend)Application.Current.Dispatcher.BeginInvoke(Hide);}
+    void DisplayChanged(object? s,EventArgs e)=>Application.Current.Dispatcher.BeginInvoke(()=>{if(_disposed||_picking)return;var t=_current;var orb=_orb;Hide();if(t is not null){t.Hidden=false;Changed(t);}else if(orb)ShowSend(false);});
+    void SessionChanged(object sender,SessionSwitchEventArgs e){if(e.Reason==SessionSwitchReason.SessionLock)Application.Current.Dispatcher.BeginInvoke(()=>{if(!_disposed)Hide();});}
+    void PowerChanged(object sender,PowerModeChangedEventArgs e){if(e.Mode==PowerModes.Suspend)Application.Current.Dispatcher.BeginInvoke(()=>{if(!_disposed)Hide();});}
     public void Feed(System.Text.Json.Nodes.JsonObject o,bool auto=false)
     {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess()) { var copy=o.DeepClone().AsObject(); _dispatcher.BeginInvoke(()=>Feed(copy,auto)); return; }
         try { Adapter.Feed(o,auto); }
         catch(Exception e){ RenderFault(e); }
     }
     void Changed(AuroraTask t)
     {
-        if(!RuntimeAvailable || !Options.Enabled || (t.Receive?!Options.ReceiveAnimation:!Options.SendAnimation))return;
+        if(_disposed || !RuntimeAvailable || !Options.Enabled || (t.Receive?!Options.ReceiveAnimation:!Options.SendAnimation))return;
         if(t.Hidden && t.Phase==TaskPhase.Completed && Options.NotifyHiddenCompletion)t.Hidden=false;
         if(t.Hidden)return;
+        if(_picking)return;
         if(!_forceShow&&Options.FullScreenPolicy=="Hide"&&AuroraNative.FullScreenApp(ActiveBounds())){t.Hidden=true;return;}
         if(_current is { Terminal:false, Hidden:false } current && current.Id!=t.Id)return;
         Revive();_current=t;_orb=!t.Receive;
@@ -171,29 +185,36 @@ public sealed class AuroraController : IDisposable
         {
             _renderedTask=t.Id;_renderedPhase=t.Phase;
             _body!.Children.Clear();
-            Text(_preview?"模拟环境  /  AURORA SPECTRAL":"AURORADROP  /  极光投送",10,.65);
-            _titleText=Text(t.Peer.Length>0?t.Peer:"设备信息未提供",21,1,true);
+            var heading = t.Receive ? (L.Code == "en" ? "Incoming" : "接收") : (L.Code == "en" ? "Sending" : "发送");
+            var preview = _preview ? (L.Code == "en" ? "   ·   Preview" : "   ·   模拟环境") : "";
+            Text($"AuroraDrop   /   {heading}{preview}", 12, .84, true);
+            _titleText=Text(t.Peer.Length>0?t.Peer:(L.Code=="en"?"Unknown device":"设备信息未提供"),21,1,true);
             _summaryText=Text(t.Summary,13,.86);
-            _detailText=Text(t.Detail,12,.7);
+            _detailText=Text(DisplayDetail(t),13,.88);
             if(t.Phase==TaskPhase.IncomingRequest)
             {
-                var row=ActionRow();AddButton(row,"拒绝",()=>Answer(false),false);AddButton(row,"接受",()=>Answer(true),true);
+                var row=ActionRow();AddButton(row,(L.Code=="en"?"Decline":"拒绝"),()=>Answer(false),false);AddButton(row,(L.Code=="en"?"Accept":"接受"),()=>Answer(true),true);
             }
-            else if(t.Terminal)Button("完成",()=>Dismiss(ShowNext),true);
+            else if(t.Terminal)Button((L.Code=="en"?"Done":"完成"),()=>Dismiss(ShowNext),true);
             else
             {
-                _progress=new ProgressBar{Height=3,Margin=new Thickness(0,8,0,8),IsIndeterminate=t.Total<=0,Maximum=1,Foreground=new SolidColorBrush(Color.FromRgb(106,118,242)),Background=new SolidColorBrush(Color.FromArgb(35,114,126,180)),BorderThickness=new Thickness(0)};
+                _progress=new ProgressBar{Height=5,Margin=new Thickness(0,8,0,8),IsIndeterminate=t.Total<=0,Maximum=1,Foreground=new SolidColorBrush(DarkPanel ? Color.FromRgb(128,205,255) : Color.FromRgb(41,89,194)),Background=new SolidColorBrush(Color.FromArgb(35,114,126,180)),BorderThickness=new Thickness(0)};
                 _body.Children.Add(_progress);
-                var row=ActionRow();AddButton(row,"后台传输",HideAnimated,false);
-                AddButton(row,"取消任务",()=>{if(_panel is not null&&MessageBox.Show(_panel,"确定取消此文件传输？隐藏界面会继续传输。","AuroraDrop",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)_cancel?.Invoke(t.Id);},false);
+                var row=ActionRow();AddButton(row,(L.Code=="en"?"Hide":"后台传输"),HideAnimated,false);
+                AddButton(row,(L.Code=="en"?"Cancel":"取消任务"),()=>{if(_panel is not null&&MessageBox.Show(_panel,(L.Code=="en"?"Cancel this transfer? Hiding the window keeps it running.":"确定取消此文件传输？隐藏界面会继续传输。"),"AuroraDrop",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)_cancel?.Invoke(t.Id);},false);
             }
             var others=Adapter.Tasks.Values.Count(x=>!x.Terminal&&x.Id!=t.Id);
-            if(others>0)Button($"其他 {others} 项任务",()=>{t.Hidden=true;Hide();ShowNext();});
-            if(t.Receive)AnimateHeight(t.Phase==TaskPhase.IncomingRequest?252:t.Terminal?236:280);
+            if(others>0)Button(L.Code=="en"?$"{others} more":$"其他 {others} 项任务",()=>{t.Hidden=true;Hide();ShowNext();});
+            if (t.Receive)
+            {
+                _body.Measure(new Size(392, double.PositiveInfinity));
+                var baseline = t.Phase == TaskPhase.IncomingRequest ? 252 : t.Terminal ? 236 : 280;
+                AnimateHeight(Math.Max(baseline, _body.DesiredSize.Height + 40));
+            }
             _body.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.3,1,TimeSpan.FromSeconds(.28)));
         }
         if(_summaryText is not null)_summaryText.Text=t.Summary;
-        if(_detailText is not null)_detailText.Text=t.Detail;
+        if(_detailText is not null)_detailText.Text=DisplayDetail(t);
         if(_progress is not null){_progress.IsIndeterminate=t.Total<=0;_progress.Value=t.Total>0?Math.Clamp(t.Done/t.Total,0,1):0;}
     }
     void AnimateHeight(double target)
@@ -207,6 +228,10 @@ public sealed class AuroraController : IDisposable
         if(_panel is not null){_panel.BeginAnimation(UIElement.OpacityProperty,null);_panel.Opacity=1;_panel.RenderTransform=null;}
         foreach(var r in _surfaces)r.Fade=1;
     }
+    string DisplayDetail(AuroraTask t) =>
+        IsolatedEvidence && t.Phase == TaskPhase.Completed && t.Folder.Length > 0
+            ? t.Detail.Replace(t.Folder, System.IO.Path.GetFileName(t.Folder)) : t.Detail;
+
     public bool DismissCompleted(){if(_current?.Terminal!=true)return false;Dismiss(ShowNext);return true;}
     public long InteractiveWindowHandle=>_panel is null?0:new System.Windows.Interop.WindowInteropHelper(_panel).Handle.ToInt64();
     public uint InteractiveWindowDpi=>_panel is null?0:AuroraNative.Dpi(_panel);
@@ -228,7 +253,7 @@ public sealed class AuroraController : IDisposable
     void ShowNext(){var next=Adapter.Tasks.Values.FirstOrDefault(x=>!x.Terminal&&!x.Hidden);if(next is not null)Changed(next);}
     public void Answer(bool accept)
     {
-        if(_current is not {} t || !Adapter.Answer(t.Id,accept))return;
+        if(_disposed || _current is not {} t || !Adapter.Answer(t.Id,accept))return;
         _answer?.Invoke(t.Id,accept);
     }
     System.Drawing.Rectangle ActiveBounds()
@@ -253,31 +278,38 @@ public sealed class AuroraController : IDisposable
             foreach(var obsolete in _idleSurfaces.Where(r=>!connectedBounds.Contains(r.Bounds)).ToArray()){obsolete.Dispose();_idleSurfaces.Remove(obsolete);}
             foreach(var b in screens){
                 var surface=_idleSurfaces.FirstOrDefault(r=>r.Bounds==b);
-                if(surface is not null)_idleSurfaces.Remove(surface);else surface=new AuroraRender(Options);
+                if(surface is not null){_idleSurfaces.Remove(surface);SurfaceReuses++;}else {surface=new AuroraRender(Options);SurfaceCreates++;}
                 surface.Orb=orb;surface.Expanding=false;surface.Hollow=false;surface.Completed=false;surface.Transferring=false;surface.SuppressBurst=false;surface.Fade=holdActivation?0:1;surface.AwaitingActivation=holdActivation;
                 surface.Failed+=RenderFault;_surfaces.Add(surface);surface.Show(b);
             }
         }
         if(_panel is not null){
-            StylePanel(orb);_panel.BeginAnimation(UIElement.OpacityProperty,null);_panel.RenderTransform=null;_panel.Opacity=holdActivation?0:1;_panel.Show();
-            if(!orb){_panel.Width=430;_panel.BeginAnimation(FrameworkElement.HeightProperty,null);_panel.Height=252;}
-            PositionPanel(orb,bounds);_mouse??=new AuroraNative.MouseObserver(ClickAround);return;
+            var previousOrb = _panelOrb;
+            if (previousOrb != orb) StylePanel(orb);
+            _panel.BeginAnimation(UIElement.OpacityProperty,null);_panel.RenderTransform=null;_panel.Opacity=holdActivation?0:1;_panel.Show();
+            if(!orb && previousOrb){_panel.Width=430;_panel.BeginAnimation(FrameworkElement.HeightProperty,null);_panel.Height=252;}
+            PositionPanel(orb,bounds);if(!IsolatedEvidence)_mouse??=new AuroraNative.MouseObserver(ClickAround);return;
         }
         _body=new StackPanel{Margin=new Thickness(23),VerticalAlignment=VerticalAlignment.Center};
-        _glass=new Border{CornerRadius=new CornerRadius(28),Child=_body,Margin=new Thickness(18)};
+        _glass=new Border{CornerRadius=new CornerRadius(16),Child=_body,Margin=new Thickness(18)};
         _panel=new Window{Title="AuroraDrop",Width=430,Height=252,Opacity=holdActivation?0:1,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=true,ResizeMode=ResizeMode.NoResize,Content=_glass,Foreground=Ink,FontFamily=new FontFamily("Segoe UI Variable Text"),UseLayoutRounding=true};
         StylePanel(orb);_panel.Show();
         PositionPanel(orb,bounds);
         if(!holdActivation)_panel.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromSeconds(.4)));
         var transform=new TranslateTransform(0,orb?10:-22);_glass.RenderTransform=transform;
         transform.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(orb?10:-22,0,TimeSpan.FromSeconds(.5)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
-        _mouse=new AuroraNative.MouseObserver(ClickAround);
+        if(!IsolatedEvidence)_mouse=new AuroraNative.MouseObserver(ClickAround);
     }
     void StylePanel(bool orb)
     {
         if(_glass is null||_panel is null)return;_panelOrb=orb;
-        _glass.Background=orb?null:new LinearGradientBrush(Color.FromArgb(238,251,252,255),Color.FromArgb(222,239,241,250),90);
-        _glass.BorderBrush=orb?null:new SolidColorBrush(Color.FromArgb(210,255,255,255));
+        var alpha = GlassLens.Opaque ? (byte)255 : (byte)248;
+        var surface = new LinearGradientBrush(
+            DarkPanel ? Color.FromArgb(alpha, 40, 41, 44) : Color.FromArgb(alpha, 252, 254, 255),
+            DarkPanel ? Color.FromArgb(alpha, 29, 30, 32) : Color.FromArgb(alpha, 246, 246, 247), 60);
+        _glass.Background = orb ? null : surface;
+        _glass.BorderBrush = orb ? null : new LinearGradientBrush(
+            Color.FromArgb(85, 181, 185, 195), Color.FromArgb(45, 105, 110, 120), 32);
         _glass.BorderThickness=new Thickness(orb?0:.8);
         _glass.Effect=orb?null:new System.Windows.Media.Effects.DropShadowEffect{BlurRadius=26,ShadowDepth=6,Opacity=.16,Color=Color.FromRgb(33,42,65)};
     }
@@ -305,10 +337,11 @@ public sealed class AuroraController : IDisposable
     {
         var row=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,8,0,0)};_body!.Children.Add(row);return row;
     }
-    static Button MakeButton(string text,Action action,bool primary=false)
+    Button MakeButton(string text,Action action,bool primary=false)
     {
-        var b=new Button{Content=text,MinHeight=34,Margin=new Thickness(4,3,0,0),Padding=new Thickness(19,7,19,7),Foreground=primary?Brushes.White:Ink,Background=new SolidColorBrush(primary?Color.FromRgb(91,107,232):Color.FromArgb(170,222,227,242)),BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand,FontSize=12,FontWeight=FontWeights.Medium};
-        b.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse("<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'><Border Background='{TemplateBinding Background}' CornerRadius='17' Padding='{TemplateBinding Padding}'><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border></ControlTemplate>");
+        var b=new Button{Content=text,MinHeight=34,Margin=new Thickness(4,3,0,0),Padding=new Thickness(19,7,19,7),Foreground=primary?Brushes.White:Ink,Background=new SolidColorBrush(primary?Color.FromRgb(45,85,189):DarkPanel?Color.FromRgb(60,61,65):Color.FromRgb(231,232,235)),BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand,FontSize=12,FontWeight=FontWeights.Medium};
+        System.Windows.Automation.AutomationProperties.SetName(b, text);
+        b.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse("<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'><Border Background='{TemplateBinding Background}' CornerRadius='7' Padding='{TemplateBinding Padding}'><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border></ControlTemplate>");
         b.MouseEnter+=(_,_)=>b.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(1,.80,TimeSpan.FromSeconds(.12)));
         b.MouseLeave+=(_,_)=>b.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.80,1,TimeSpan.FromSeconds(.12)));
         b.Click+=(_,_)=>action();return b;
@@ -344,12 +377,12 @@ public sealed class AuroraController : IDisposable
             layer.MouseLeftButtonUp+=(_,e)=>{if(_picking||Ui!=UiPhase.SendOrb)return;DependencyObject? node=e.OriginalSource as DependencyObject;while(node is not null&&node!=layer){if(node is Button)return;node=VisualTreeHelper.GetParent(node);}e.Handled=true;Pick();};
             var hit=MakeButton("↗",Pick);hit.FontSize=42;hit.Height=100;hit.Background=Brushes.Transparent;
             _body.Children.Add(hit);
-            var title=Text("轻触，开始投送",17,.95,true);title.TextAlignment=TextAlignment.Center;
-            var hint=Text(_preview?"模拟环境 · 原生文件选择器":"AuroraDrop",10,.65);hint.TextAlignment=TextAlignment.Center;
-            var row=ActionRow();row.HorizontalAlignment=HorizontalAlignment.Center;AddButton(row,"收起",HideAnimated);return;
+            var title=Text((L.Code=="en"?"Tap to share":"轻触，开始投送"),17,.95,true);title.TextAlignment=TextAlignment.Center;
+            var hint=Text(_preview?(L.Code=="en"?"Preview · Native file picker":"模拟环境 · 原生文件选择器"):"AuroraDrop",10,.65);hint.TextAlignment=TextAlignment.Center;
+            var row=ActionRow();row.HorizontalAlignment=HorizontalAlignment.Center;AddButton(row,(L.Code=="en"?"Hide":"收起"),HideAnimated);return;
         }
-        Text(_preview?"模拟环境  /  待发送":"AURORADROP  /  待发送",10,.65);
-        Text($"{_files.Count} 个文件",22,1,true);
+        Text(_preview?(L.Code=="en"?"Preview  /  Send":"模拟环境  /  待发送"):(L.Code=="en"?"AURORADROP  /  SEND":"AURORADROP  /  待发送"),10,.65);
+        Text(L.Code=="en"?$"{_files.Count} files":$"{_files.Count} 个文件",22,1,true);
         var fileRows=new StackPanel();
         foreach(var path in _files)
         {
@@ -361,15 +394,15 @@ public sealed class AuroraController : IDisposable
         Text(AuroraTask.Size(_files.Sum(f=>{try{return(double)new FileInfo(f).Length;}catch(Exception){return 0;}})),10,.65);
         if(_devices.Count==1)_selectedDevice=_devices[0].Id;
         if(!_devices.Any(d=>d.Id==_selectedDevice))_selectedDevice=null;
-        Text(_devices.Count==0?"正在等待附近设备…":"投送至",11,.7);
+        Text(_devices.Count==0?(L.Code=="en"?"Waiting for nearby devices…":"正在等待附近设备…"):(L.Code=="en"?"Send to":"投送至"),11,.7);
         var targets=new StackPanel();
         foreach(var device in _devices)
         {
             var d=device;var choice=MakeButton((_selectedDevice==d.Id?"●  ":"○  ")+d.Name,()=>{_selectedDevice=d.Id;ShowSend();});choice.HorizontalContentAlignment=HorizontalAlignment.Left;choice.FontSize=11;choice.Padding=new Thickness(12,4,12,4);choice.MinHeight=28;targets.Children.Add(choice);
         }
         _body.Children.Add(new ScrollViewer{Content=targets,MaxHeight=64,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-        var actions=ActionRow();AddButton(actions,"添加",Pick);AddButton(actions,"关闭",HideAnimated);
-        var send=MakeButton("发送",()=>{if(_devices.FirstOrDefault(d=>d.Id==_selectedDevice) is {Busy:false} d)_send?.Invoke(d);},true);
+        var actions=ActionRow();AddButton(actions,(L.Code=="en"?"Add":"添加"),Pick);AddButton(actions,(L.Code=="en"?"Close":"关闭"),HideAnimated);
+        var send=MakeButton((L.Code=="en"?"Send":"发送"),()=>{if(_devices.FirstOrDefault(d=>d.Id==_selectedDevice) is {Busy:false} d)_send?.Invoke(d);},true);
         send.IsEnabled=_selectedDevice is not null;actions.Children.Add(send);
     }
     void Pick()
@@ -380,10 +413,13 @@ public sealed class AuroraController : IDisposable
         _picking=true;Ui=UiPhase.SendFileSelection;var owner=_panel;
         try {
             owner.Activate();AuroraNative.Raise(owner);
-            var dialog=new OpenFileDialog {Multiselect=true,Title="AuroraDrop · 选择待发送文件",CheckFileExists=true};
+            var dialog=new OpenFileDialog {Multiselect=true,Title=(L.Code=="en"?"AuroraDrop · Choose files":"AuroraDrop · 选择待发送文件"),CheckFileExists=true};
             if(dialog.ShowDialog(owner)==true)foreach(var f in dialog.FileNames)if(!_files.Contains(f))_files.Add(f);
         }catch(Exception e){LogFault(e,"native picker");}
-        finally{_picking=false;_click=0;if(!_disposed&&_panel==owner){ShowSend(false);Raise();}}
+        finally{_picking=false;_click=0;if(!_disposed&&_panel==owner){
+            var waiting=Adapter.Tasks.Values.FirstOrDefault(x=>x.Phase==TaskPhase.IncomingRequest&&!x.Hidden);
+            if(waiting is null)ShowSend(false);else Changed(waiting);
+            Raise();}}
 
     }
     public void HideAnimated(){if(!_picking)Dismiss();}
@@ -400,11 +436,30 @@ public sealed class AuroraController : IDisposable
     public void Restore()
     {
         var t=Adapter.Tasks.Values.LastOrDefault(x=>!x.Terminal)??Adapter.Tasks.Values.LastOrDefault();
-        if(t is null){ShowSend(false);return;}t.Hidden=false;_current=null;_forceShow=true;try{Changed(t);}finally{_forceShow=false;}
+        if(t is null){ShowSend(false);return;}
+        RestoreTask(t);
+    }
+
+    internal bool ShowIncoming(string id)
+    {
+        if (_disposed || _picking || !RuntimeAvailable || !Options.Enabled || !Options.ReceiveAnimation ||
+            !Adapter.Tasks.TryGetValue(id, out var task) || !task.Receive || task.Terminal) return false;
+        RestoreTask(task);
+        return true;
+    }
+
+    void RestoreTask(AuroraTask task)
+    {
+        task.Hidden = false;
+        _current = null;
+        _forceShow = true;
+        try { Changed(task); }
+        finally { _forceShow = false; }
     }
     public void Dispose()
     {
-        _disposed=true;_health.Stop();Adapter.Changed-=Changed;ReleasePresentation();foreach(var k in _keys)k.Dispose();_keys.Clear();Resonance.Dispose();
+        if (_disposed) return;
+        _disposed=true;_health.Stop();Adapter.Changed-=Changed;Adapter.Completed-=OnCompleted;ReleasePresentation();foreach(var k in _keys)k.Dispose();_keys.Clear();Resonance.Dispose();
         _devices.CollectionChanged-=DevicesChanged;SystemEvents.DisplaySettingsChanged-=DisplayChanged;SystemEvents.SessionSwitch-=SessionChanged;SystemEvents.PowerModeChanged-=PowerChanged;
     }
 }

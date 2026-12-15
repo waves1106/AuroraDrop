@@ -20,11 +20,29 @@ public partial class WarningWindow : Window
         BodyText.Text = body;
         PillText.Text = L.T("dialog.warning");
         ConfirmButton.Content = L.T("dialog.confirm");
+        RefreshThemeVisuals();
         Loaded += (_, _) =>
         {
             ClampToOwnerScreen();
             ConfirmButton.Focus();
         };
+    }
+
+    public void RefreshThemeVisuals()
+    {
+        var theme = Theme.Current;
+        CardShadow.Opacity = 0.22 * theme.ShadowScale;
+        TopAccentRow.Height = theme.ShowDialogAccentBar ? new GridLength(4) : new GridLength(0);
+        TopAccentBar.Visibility = theme.ShowDialogAccentBar ? Visibility.Visible : Visibility.Collapsed;
+        PillBadge.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "WarnPillBg");
+        PillText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "WarnPillFg");
+        WarnIconBox.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "WarnIconBg");
+        FolderFillPath.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "WarnGlyphFill");
+        FolderFillPath.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "WarnGlyphStroke");
+        FolderCrease.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "WarnGlyphStroke");
+        BadgeDisc.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "WarnBadgeFill");
+        BadgeStem.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "WarnBadgeGlyph");
+        BadgeDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "WarnBadgeGlyph");
     }
 
     internal static void Show(Window? owner, SendProblem problem) =>

@@ -31,7 +31,7 @@ public sealed class TransferRecord
     [JsonIgnore] public bool Failed => Status is "failed" or "declined" or "cancelled";
     [JsonIgnore] public bool CanOpen => !Failed && (IsLink || Paths.Count > 0);
     [JsonIgnore] public bool CanCopy => !Failed && (IsLink || Paths.Count > 0);
-    [JsonIgnore] public bool CanResend => IsSent && Paths.Count > 0;
+    [JsonIgnore] public bool CanResend => IsSent && (Paths.Count > 0 || IsLink);
 
     [JsonIgnore]
     public string Glyph => Failed ? "\uE783" : IsLink ? "\uE71B" : IsSent ? "\uE724" : "\uE896";
@@ -87,6 +87,22 @@ public sealed class TransferRecord
 public static partial class TransferHistory
 {
     public const int MaxEntries = 200;
+
+    internal static IEnumerable<TransferRecord> SentLinks(IEnumerable<string> urls, string peer, string status, string error)
+    {
+        var when = DateTime.Now;
+        foreach (var url in urls)
+            yield return new TransferRecord
+            {
+                Direction = "sent",
+                Peer = peer,
+                Name = ShortUrlLabel(url),
+                Url = url,
+                Status = status,
+                Error = error,
+                When = when,
+            };
+    }
 
     static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nekodrop");
     static string FilePath => Path.Combine(Folder, "history.json");

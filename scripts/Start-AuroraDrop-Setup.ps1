@@ -1,6 +1,7 @@
 ﻿# SPDX-License-Identifier: GPL-2.0-only
 # Elevate before selecting TEMP. Default mode checks prerequisites only.
 param([Parameter(Mandatory)][string]$Setup,[string]$Target="$env:ProgramFiles\AuroraDrop",[string]$WorkDir='',[switch]$Install,[switch]$AllowServiceSwitch,[switch]$AllowTapRepair)
+throw 'System deployment is unavailable in the AuroraDrop 1.1.0 source release.'
 $ErrorActionPreference='Stop'
 $Setup=[IO.Path]::GetFullPath($Setup);$Target=[IO.Path]::GetFullPath($Target)
 if(-not(Test-Path -LiteralPath $Setup -PathType Leaf)){throw 'Setup executable is missing'}

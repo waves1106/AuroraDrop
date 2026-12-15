@@ -35,6 +35,7 @@ public static class Shell
         // the context menu) must not leave notifications without their
         // protocol (#17). The protocol goes first.
         Try(RegisterProtocol);
+        Try(RegisterPluginFiles);
         Try(() =>
         {
             using var app = Registry.CurrentUser.CreateSubKey(@"Software\nekodrop");
@@ -106,6 +107,20 @@ public static class Shell
         proto.SetValue("", "URL:nekodrop");
         proto.SetValue("URL Protocol", "");
         using var cmd = proto.CreateSubKey(@"shell\open\command");
+        cmd.SetValue("", command);
+    }
+
+    /// <summary>.nekoplugin files open the plugin store's install prompt (per user).</summary>
+    static void RegisterPluginFiles()
+    {
+        var command = $"\"{Exe}\" --install-plugin \"%1\"";
+        using (var existing = Registry.CurrentUser.OpenSubKey(@"Software\Classes\nekodrop.plugin\shell\open\command"))
+            if (existing?.GetValue("") as string == command) return;
+        using (var ext = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.nekoplugin")) ext.SetValue("", "nekodrop.plugin");
+        using var type = Registry.CurrentUser.CreateSubKey(@"Software\Classes\nekodrop.plugin");
+        type.SetValue("", "nekodrop plugin");
+        using (var icon = type.CreateSubKey("DefaultIcon")) icon.SetValue("", $"\"{Exe}\",0");
+        using var cmd = type.CreateSubKey(@"shell\open\command");
         cmd.SetValue("", command);
     }
 
@@ -229,7 +244,7 @@ public static class Shell
                     var options = new Windows.Management.Deployment.AddPackageOptions
                     {
                         ExternalLocationUri = new Uri(dir + Path.DirectorySeparatorChar),
-                        ForceAppShutdown = true,
+                        ForceAppShutdown = false,
                         ForceUpdateFromAnyVersion = true,
                     };
                     await new Windows.Management.Deployment.PackageManager().AddPackageByUriAsync(new Uri(msix), options);
@@ -352,6 +367,10 @@ public static class Shell
         classes?.DeleteSubKeyTree(@"*\shell\nekodrop", false);
         classes?.DeleteSubKeyTree(@"Directory\shell\nekodrop", false);
         classes?.DeleteSubKeyTree("nekodrop", false);
+        classes?.DeleteSubKeyTree("nekodrop.plugin", false);
+        string? owner;
+        using (var ext = classes?.OpenSubKey(".nekoplugin")) owner = ext?.GetValue("") as string;
+        if (owner == "nekodrop.plugin") classes?.DeleteSubKeyTree(".nekoplugin", false);
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\nekodrop", false);
         using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
         run?.DeleteValue("nekodrop", false);
@@ -395,7 +414,8 @@ public static class Shell
     }
 
     /// <summary>"iPhone 想发送 2 张照片" with optional FileIcon hero preview and 接受 / 总是接受 / 拒绝.</summary>
-    public static void AskToast(string id, string sender, string what, string? heroImagePath = null, bool allowAlways = true)
+    public static void AskToast(string id, string sender, string what, string? heroImagePath = null, bool allowAlways = true,
+                                string protocol = "AirDrop")
     {
         var accept = X($"nekodrop:answer?id={Uri.EscapeDataString(id)}&accept=1");
         var always = X($"nekodrop:answer?id={Uri.EscapeDataString(id)}&accept=1&always=1");
@@ -407,7 +427,7 @@ public static class Shell
         Show($"""
             <toast scenario="reminder" launch="{X("nekodrop:open")}" activationType="protocol">
               <visual><binding template="ToastGeneric">
-                <text>{X(L.F(allowAlways ? "ask.title" : "qs.ask", sender))}</text>
+                <text>{X(protocol == "AirDrop" ? L.F("ask.title", sender) : L.F("ask.via", sender, protocol))}</text>
                 <text>{X(what)}</text>{heroXml}
               </binding></visual>
               <actions>
@@ -507,6 +527,20 @@ public static class Shell
             """);
         try { ToastNotificationManager.History.Remove("ask-" + id, "nekodrop", Aumid); }
         catch (Exception) { }
+    }
+
+    /// <summary>A module's notification (plugin call notify), attributed to it.</summary>
+    public static void PluginToast(string plugin, string title, string body)
+    {
+        Show($"""
+            <toast launch="{X("nekodrop:open")}" activationType="protocol">
+              <visual><binding template="ToastGeneric">
+                <text>{X(title)}</text>
+                <text>{X(body)}</text>
+                <text placement="attribution">{X(plugin)}</text>
+              </binding></visual>
+            </toast>
+            """);
     }
 
     public static void CopiedToast(string title, string body)
@@ -612,6 +646,7 @@ public static class Shell
             var link = data.GetWebLinkAsync().AsTask().GetAwaiter().GetResult();
             if (link != null)
             {
+                if (SendRules.IsSendableUrl(link.AbsoluteUri)) return [link.AbsoluteUri];
                 var text = (string.IsNullOrWhiteSpace(title) ? "" : title.Trim() + "\r\n") + link.AbsoluteUri + "\r\n";
                 return [WriteShared(title, "link", ".txt", System.Text.Encoding.UTF8.GetBytes(text))];
             }
@@ -620,7 +655,11 @@ public static class Shell
         {
             var text = data.GetTextAsync().AsTask().GetAwaiter().GetResult();
             if (!string.IsNullOrEmpty(text))
+            {
+                var trimmed = text.Trim();
+                if (SendRules.IsSendableUrl(trimmed)) return [trimmed];
                 return [WriteShared(title, "text", ".txt", System.Text.Encoding.UTF8.GetBytes(text))];
+            }
         }
         return [];
     }
@@ -642,7 +681,15 @@ public static class Shell
         return name.Length == 0 ? fallback : name;
     }
 
-    static string WriteShared(string? title, string fallback, string extension, byte[] bytes)
+    /// <summary>Fallback for protocols that only transfer files: materializes web URL(s) as a UTF-8 .txt file.</summary>
+    internal static string WriteSharedUrls(IReadOnlyList<string> urls)
+    {
+        var label = urls.Count == 1 ? TransferHistory.ShortUrlLabel(urls[0]) : "links";
+        var text = string.Join("\r\n", urls) + "\r\n";
+        return WriteShared(label, "link", ".txt", System.Text.Encoding.UTF8.GetBytes(text));
+    }
+
+    internal static string WriteShared(string? title, string fallback, string extension, byte[] bytes)
     {
         var root = Path.Combine(Path.GetTempPath(), "nekodrop-share");
         try

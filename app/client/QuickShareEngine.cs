@@ -10,13 +10,11 @@ using System.Text.Json.Nodes;
 namespace NekoDrop;
 
 /// <summary>Common surface for out-of-process peer engines (Quick Share, Huawei Share).</summary>
-public interface IBridgeEngine : IDisposable
+/// <summary>The out-of-process bridge engines (Quick Share, Huawei Share).</summary>
+public interface IBridgeEngine : IShareProtocol
 {
-    void Apply(Settings settings);
-    void Look(bool on);
-    void Answer(string id, bool accept);
-    void Cancel(string id);
     void SendFiles(string id, string peer, IEnumerable<string> files);
+    void IShareProtocol.SendFiles(string id, string peer, IReadOnlyList<string> files) => SendFiles(id, peer, (IEnumerable<string>)files);
 }
 
 /// <summary>
@@ -27,9 +25,9 @@ public interface IBridgeEngine : IDisposable
 public abstract class BridgeEngine : IBridgeEngine
 {
     readonly object _gate = new();
-    Process? _worker;
+    IBridgeWorker? _worker;
     bool _look;
-    string _address = "", _name = "", _folder = "";
+    string _address = "", _name = "", _folder = "", _key = "";
     public event Action<JsonObject>? Event;
     public event Action<string>? Log;
 
@@ -41,6 +39,42 @@ public abstract class BridgeEngine : IBridgeEngine
     protected abstract bool Enabled(Settings settings);
     protected virtual IEnumerable<string> ExtraArgs(int prefix) => [];
     protected virtual void Configure(ProcessStartInfo start) { }
+    /// <summary>More of the worker's input: when it changes, the worker is restarted.</summary>
+    protected virtual string StartKey(Settings settings) => "";
+    /// <summary>Commands written right after the worker starts, before "look".</summary>
+    protected virtual IEnumerable<JsonObject> StartCommands() => [];
+    /// <summary>Starts the worker; third-party modules run it in a sandbox. Null when nothing started.</summary>
+    protected virtual IBridgeWorker? StartWorker(ProcessStartInfo start, Settings settings) => ProcessWorker.Start(start);
+    /// <summary>A line for the log from a derived engine.</summary>
+    protected void Report(string line) => Log?.Invoke(line);
+    /// <summary>A stderr line of the worker as it goes to the log.</summary>
+    protected virtual string LogLine(string line) => line;
+    /// <summary>Writes a command to the running worker (dropped when none runs).</summary>
+    protected bool Post(JsonObject command) { lock (_gate) return Write(command); }
+    /// <summary>Also started when the PC has no LAN address (then --address is empty).</summary>
+    protected virtual bool RunsWithoutLan => false;
+    /// <summary>Folder that <see cref="Folder"/> is relative to.</summary>
+    protected virtual string Root => AppContext.BaseDirectory;
+    /// <summary>
+    /// The program and the arguments before the common ones (--address, --name,
+    /// --folder): by default the bundled Python running <see cref="Script"/>.
+    /// Null when something is missing.
+    /// </summary>
+    protected virtual (string Program, string[] Args)? Launcher()
+    {
+        string python = Path.Combine(AppContext.BaseDirectory, "python", "python.exe");
+        string script = Path.Combine(Root, Folder, Script);
+        if (!File.Exists(python) || !File.Exists(script)) return null;
+        // -X utf8: the pipes are UTF-8 on both ends. Without it Python used the
+        // ANSI code page, so a Chinese device name reached the radar as GBK
+        // read as UTF-8 (#208), and a non-ASCII path sent in was misread.
+        // PYTHONIOENCODING would not do: -I ignores PYTHON* variables.
+        return (python, ["-I", "-X", "utf8", "-u", script]);
+    }
+    /// <summary>An event from the worker on its way in; null drops it.</summary>
+    protected virtual JsonObject? Incoming(JsonObject o) => o;
+    /// <summary>A command on its way to the worker.</summary>
+    protected virtual JsonObject Outgoing(JsonObject command) => command;
 
     // Hyper-V, WSL and VM switches are Ethernet too and a phone is never
     // behind one: skip them, as MtaEngine.PickLocalIpv4 does (#146).
@@ -72,56 +106,52 @@ public abstract class BridgeEngine : IBridgeEngine
         catch (NetworkInformationException) { return null; }
     }
 
+    /// <summary>This PC's LAN address and prefix length, or null without one.</summary>
+    protected virtual (string Address, int Prefix)? FindAddress() => Address();
+
     public void Apply(Settings settings)
     {
         lock (_gate)
         {
-            var found = Enabled(settings) ? Address() : null;
+            var key = StartKey(settings); // also reads what RunsWithoutLan depends on
+            var found = Enabled(settings) ? FindAddress() ?? (RunsWithoutLan ? ("", 0) : null) : null;
             string? address = found?.Address;
             if (address is not null && _worker is { HasExited: false } && _address == address &&
-                _name == settings.DeviceName && _folder == settings.SaveFolder) return;
+                _name == settings.DeviceName && _folder == settings.SaveFolder && _key == key) return;
             Stop();
             if (found is not { } here) return;
-            string root = AppContext.BaseDirectory;
-            string python = Path.Combine(root, "python", "python.exe");
-            string script = Path.Combine(root, Folder, Script);
-            if (!File.Exists(python) || !File.Exists(script))
+            if (Launcher() is not { } launch)
             { Log?.Invoke($"{Label} is unavailable in this build."); return; }
-            var start = new ProcessStartInfo(python)
+            var start = new ProcessStartInfo(launch.Program)
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardInputEncoding = new UTF8Encoding(false),
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             };
-            // -X utf8: the pipes are UTF-8 on both ends. Without it Python used the
-            // ANSI code page, so a Chinese device name reached the radar as GBK
-            // read as UTF-8 (#208), and a non-ASCII path sent in was misread.
-            // PYTHONIOENCODING would not do: -I ignores PYTHON* variables.
-            foreach (var arg in new[] { "-I", "-X", "utf8", "-u", script, "--address", here.Address, "--name", settings.DeviceName, "--folder", settings.SaveFolder }
+            foreach (var arg in launch.Args.Concat(["--address", here.Address, "--name", settings.DeviceName, "--folder", settings.SaveFolder])
                                 .Concat(ExtraArgs(here.Prefix)))
                 start.ArgumentList.Add(arg);
             Configure(start);
             try
             {
-                var worker = Process.Start(start);
+                var worker = StartWorker(start, settings);
                 if (worker is null) return;
                 _worker = worker;
-                (_address, _name, _folder) = (here.Address, settings.DeviceName, settings.SaveFolder);
-                worker.OutputDataReceived += (_, e) =>
+                (_address, _name, _folder, _key) = (here.Address, settings.DeviceName, settings.SaveFolder, key);
+                worker.Output += line =>
                 {
-                    if (!ReferenceEquals(_worker, worker) || e.Data is null) return;
-                    try { if (JsonNode.Parse(e.Data) is JsonObject o) Event?.Invoke(o); }
+                    if (!ReferenceEquals(_worker, worker)) return;
+                    try { if (JsonNode.Parse(line) is JsonObject o && Incoming(o) is { } ev) Event?.Invoke(ev); }
                     catch (JsonException) { }
                 };
-                worker.ErrorDataReceived += (_, e) => { if (e.Data is not null) Log?.Invoke(e.Data); };
-                worker.EnableRaisingEvents = true;
-                worker.Exited += (_, _) =>
+                worker.Error += line => Log?.Invoke(LogLine(line));
+                worker.Exited += () =>
                 {
                     if (ReferenceEquals(_worker, worker)) Event?.Invoke(new JsonObject { ["event"] = StoppedEvent });
                 };
-                worker.BeginOutputReadLine();
-                worker.BeginErrorReadLine();
+                worker.BeginReading();
+                foreach (var command in StartCommands()) Write(command);
                 Write(new JsonObject { ["do"] = "look", ["on"] = _look });
             }
             catch (Exception e) { Log?.Invoke($"{Label} start: " + e.GetType().Name); Stop(); }
@@ -133,8 +163,7 @@ public abstract class BridgeEngine : IBridgeEngine
         try
         {
             if (_worker is not { HasExited: false } worker) return false;
-            worker.StandardInput.WriteLine(command.ToJsonString());
-            worker.StandardInput.Flush();
+            worker.WriteLine(Outgoing(command).ToJsonString());
             return true;
         }
         catch (IOException) { return false; }
@@ -144,12 +173,18 @@ public abstract class BridgeEngine : IBridgeEngine
     public void Look(bool on) { lock (_gate) { _look = on; Write(new() { ["do"] = "look", ["on"] = on }); } }
     public void Answer(string id, bool accept) { lock (_gate) Write(new() { ["do"] = "answer", ["id"] = id, ["accept"] = accept }); }
     public void Cancel(string id) { lock (_gate) Write(new() { ["do"] = "cancel", ["id"] = id }); }
-    public void SendFiles(string id, string peer, IEnumerable<string> files)
+    public virtual void SetRadioYield(bool yield) { }
+    protected static JsonObject SendCommand(string id, string peer, IEnumerable<string> files) => new()
+    {
+        ["do"] = "send", ["id"] = id, ["peer"] = peer,
+        ["files"] = new JsonArray(files.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()),
+    };
+    protected void SendFailed(string id) =>
+        Event?.Invoke(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = Label });
+    public virtual void SendFiles(string id, string peer, IEnumerable<string> files)
     {
         lock (_gate)
-            if (!Write(new() { ["do"] = "send", ["id"] = id, ["peer"] = peer,
-                              ["files"] = new JsonArray(files.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()) }))
-                Event?.Invoke(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = Label });
+            if (!Write(SendCommand(id, peer, files))) SendFailed(id);
     }
 
     void Stop()
@@ -157,7 +192,7 @@ public abstract class BridgeEngine : IBridgeEngine
         if (_worker is not { } p) return;
         Write(new() { ["do"] = "quit" });
         _worker = null;
-        try { if (!p.WaitForExit(1000)) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        try { if (!p.WaitForExit(1000)) p.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         finally { p.Dispose(); }
         Event?.Invoke(new() { ["event"] = StoppedEvent });
     }
@@ -396,6 +431,7 @@ public sealed class QuickShareEngine : IBridgeEngine
         foreach (var arg in new[] { "-I", "-X", "utf8", "-u", script, "--name", settings.Name, "--folder", settings.Folder,
                                     "--bt-proxy", bt.ProxyPort.ToString() })
             start.ArgumentList.Add(arg);
+        start.Environment["NEKODROP_QUICKSHARE_BT_TOKEN"] = bt.ProxyToken;
         if (address.Length > 0)
         {
             start.ArgumentList.Add("--address");
@@ -584,6 +620,17 @@ public sealed class QuickShareEngine : IBridgeEngine
         lock (_gate)
             ok = Write(new() { ["do"] = "send", ["id"] = id, ["peer"] = peer,
                                ["files"] = new JsonArray(files.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()) });
+        if (!ok)
+            Event?.Invoke(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "Quick Share" });
+    }
+
+    void IShareProtocol.SendUrls(string id, string peer, IReadOnlyList<string> urls) => SendUrls(id, peer, (IEnumerable<string>)urls);
+    public void SendUrls(string id, string peer, IEnumerable<string> urls)
+    {
+        bool ok;
+        lock (_gate)
+            ok = Write(new() { ["do"] = "send", ["id"] = id, ["peer"] = peer,
+                               ["urls"] = new JsonArray(urls.Select(u => (JsonNode?)JsonValue.Create(u)).ToArray()) });
         if (!ok)
             Event?.Invoke(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "Quick Share" });
     }

@@ -81,6 +81,13 @@ public partial class HistoryWindow : Window
     void Resend_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not TransferRecord r) return;
+        if (r.IsLink && SendRules.IsSendableUrl(r.Url))
+        {
+            A.Model.Files.Clear();
+            A.Model.Files.Add(r.Url);
+            A.ShowSendWindow();
+            return;
+        }
         var existing = r.Paths.Where(p => System.IO.File.Exists(p) || System.IO.Directory.Exists(p)).ToList();
         if (existing.Count == 0) { StatusText.Text = L.T("clip.missing"); return; }
         A.Model.Files.Clear();
@@ -96,8 +103,9 @@ public partial class HistoryWindow : Window
 
     void Clear_Click(object sender, RoutedEventArgs e)
     {
-        if (MessageBox.Show(this, L.T("hist.clearAsk"), L.T("hist.heading"),
-                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        // The app's own card instead of a Win32 message box, so the question
+        // follows the theme like the window behind it.
+        if (!ConfirmWindow.Show(this, L.T("hist.heading"), L.T("hist.clearAsk"), L.T("hist.clear"))) return;
         A.ClearHistory();
     }
 

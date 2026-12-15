@@ -1,32 +1,39 @@
-# AuroraDrop v1.0.2 — Aurora Harmony
+# AuroraDrop v1.1.0 — Aurora Glass
 
-AuroraDrop is a UI and immersive audiovisual experience enhancement built upon NekoDrop.
+*A new architecture. A refined experience.*
 
-## Highlights
+**This is the official v1.1.0 source release.** It contains the Windows application source, native rendering code, service and driver sources, build instructions and tests. There is no Windows installer, runtime ZIP or in-place update for this version.
 
-- **All-in-one offline installer:** a single Windows x64 EXE with built-in TAP-Windows 9.27.0 and Utilities. Automatic dependency installation requires no dependency website visit or PowerShell command.
-- **Improved floating orb interactions:** native multi-file selection, correct foreground ownership and protection against repeated dialog entry.
-- **Enhanced audiovisual experience:** preserve GPU spectral animation, send/receive feedback, customization, mute and sound/visual synchronization.
-- **Improved GPU resource management:** bounded window/swap-chain reuse and controlled recovery without permanently disabling the user's animation preference.
-- **Enhanced AirDrop discovery reliability:** selected upstream mDNS recovery and discovery diagnostics.
-- **Safer installation and migration:** NekoDrop shared-service migration, ownership tracking and protection against silently downgrading shared TAP drivers.
-- **Selected upstream NekoDrop v2.6.6 improvements:** this distribution remains based on v2.6.0 with selected fixes through v2.6.6, not a complete baseline upgrade.
+## Aurora Glass
 
-## Public audio edition
+Nearby devices take center stage. Switch from radar to list or grid view, drop files on a device, or add them with the Windows file picker. The new left navigation keeps transfers, recent activity, plugins and settings within reach.
 
-With the maintainer's explicit authorization, this public release uses the existing original **CC0 arrival sound** as a temporary replacement for the requested HomePod recording. The HomePod recording is not distributed. **haruudu remains the default completion sound**, with its Pixabay license/source notice. Custom audio import and mute remain available. The complete local edition is preserved separately.
+The desktop interface offers system, light and dark appearance settings, adjustable motion and sound, and an opaque navigation option. Native GPU spectrum effects, the sending orb, incoming requests, live throughput and completion feedback remain part of the experience.
 
-## Validation and known limitations
+## Architecture and security
 
-Developer Manual Acceptance reports **37/37 PASS**: installation/upgrade 7, UI/audiovisual 10, real transfers 9, stability 6, clean VM 5. This is a developer declaration, not generated test output. Original manual timestamps/build hashes and VM logs have not been independently corroborated. Automated and component long-run evidence is kept separate. Only the authorized public audio/packaging changes receive targeted smoke checks; prior unaffected tests are retained.
+- Integrates the NekoDrop v2.9.0 foundation, protocol hosting and plugin permission controls.
+- Checks service identity, ownership, protected paths and installation records before migration. The recovery journal verifies backups before restoring application files.
+- Excludes the Windows Apple ID sign-in and renewal helpers. Anonymous AirDrop and existing local identity imports remain in the source. Contacts Only rejects requests when the local identity is missing.
+- Defers Xiaomi Share, including Lyra discovery, QR pairing and account login. Their implementations and associated DNS and logging dependencies are outside this release.
 
-Normal render reuse remained bounded in recorded tests. NVIDIA capture-module handle growth on repeated forced device/swap-chain creation remains a known compatibility issue. Hardware support is adapter-specific; experimental Intel/Realtek paths are not universal guarantees. Some newer upstream URL/drag/theme and LocalSend response-address/cancellation behavior is not fully incorporated. Upstream NekoDrop automatic installers cannot overwrite this derivative. Setup is unsigned; Windows may show a SmartScreen prompt.
+## Windows installation and upgrades
 
-## Assets
+**Do not install an engineering build or copy these files over a working installation.** The privileged service, wireless proxy driver and Explorer integration require separate deployment and trust validation. The installation entry points are disabled in this source release. There is no commercial publisher signature for the engineering application or Setup. Existing third-party signatures do not sign AuroraDrop.
 
-- AuroraDrop-v1.0.2-Setup-x64.exe
-- AuroraDrop-v1.0.2-x64.zip — complete installed runtime, not portable
-- AuroraDrop-v1.0.2-Source.zip — complete corresponding public source and dependencies
-- SHA256SUMS.txt
+If ordinary users can modify an existing LocalSystem service directory or its dependencies, have an administrator secure the installation before using it. Closing the desktop client can leave the service running. See [installation safety](https://github.com/waves1106/AuroraDrop/blob/v1.1.0/docs/INSTALLATION.md).
 
-Thanks to [@zheznanohana](https://github.com/zheznanohana) and all [NekoDrop contributors](https://github.com/zheznanohana/nekodrop). The original GPL text, copyright, third-party licenses, corresponding source and modification records are retained. No blanket GPL/CC0 relicensing of third-party audio is asserted. v1.0.1 remains unchanged.
+## Verification and limitations
+
+Offline tests cover protocol routing, transfer lists, relay, module selection, update filtering and installation recovery fixtures. English and Chinese WPF checks use simulated devices. Live phone transfers, driver trust, full system rollback and prolonged resource use have not been verified on the final source revision. Hardware support depends on the adapter and firmware.
+
+## Downloads
+
+- [AuroraDrop-v1.1.0-Source.zip](https://github.com/waves1106/AuroraDrop/releases/download/v1.1.0/AuroraDrop-v1.1.0-Source.zip) contains the project sources and build materials.
+- [SHA256SUMS.txt](https://github.com/waves1106/AuroraDrop/releases/download/v1.1.0/SHA256SUMS.txt) verifies the named source archive. GitHub also generates its own source snapshots.
+
+[Build the desktop projects](https://github.com/waves1106/AuroraDrop/blob/v1.1.0/docs/BUILDING.md) · [Known limitations](https://github.com/waves1106/AuroraDrop/blob/v1.1.0/docs/KNOWN-ISSUES.md) · [Third-party notices](https://github.com/waves1106/AuroraDrop/blob/v1.1.0/THIRD-PARTY-NOTICES.md)
+
+## Acknowledgements
+
+Thank you to [zheznanohana](https://github.com/zheznanohana), the [NekoDrop project](https://github.com/zheznanohana/nekodrop) and its contributors for the communication and Windows integration work. Thanks to Kai Cryan, ADsurfboard, Akash Kundu and the maintainers of the protocol, driver and multimedia projects. Original copyright notices and component licenses remain in effect.

@@ -1,10 +1,9 @@
-﻿# Fetches what the build needs into third_party\ (not in this repository):
+# Fetches what the build needs into third_party\ (not in this repository):
 #   winawdl         radio pipe, RTL8852CE radio, awdld (OWL), Wintun, AirDrop engine (MIT/GPL-2.0/GPL-3.0)
 #   devourer        winawdl's Realtek RTL8852CE user-mode radio library (GPL-2.0)
 #   ForbiddenItlwm  iwlwifi firmware and its licence (GPL-2.0 / Intel redistribution)
-#   linux-firmware  the MediaTek MT7902/MT7921/MT7922, Realtek RTL8922AE and Intel BE200/BE201 firmware and their licences
+#   linux-firmware  the MediaTek MT7902/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE and Intel BE200/BE201 firmware and their licences
 #   anDrop          its Huawei Share runtime for the optional Huawei Share worker (GPL-3.0)
-#   WirDrop         its Apple ID sign-in (appleid.exe, appleid-anisette.exe) for Contacts Only (MIT)
 #   winlibs MinGW   GCC for awdld
 #   WDK (NuGet)     UMDF headers and tools, only when no WDK is installed
 # Pinned to the versions nekodrop is tested with; the downloads are checked by SHA-256.
@@ -56,7 +55,6 @@ if ($Rtw89Only) {
 Get-Repo winawdl https://github.com/raph559/winawdl.git 0db7031589dc2bca03c0893db341176376962047
 Get-Repo 'winawdl\upstream\devourer' https://github.com/xiaoyueRX/devourer.git 5392cec53545c352c12bdf42880c4941c844d592
 Get-Repo ForbiddenItlwm https://github.com/retropineaple/ForbiddenItlwm.git 96ff71e0211789239f6fbf6b64ac8e7fd22b41aa
-Get-Repo WirDrop https://github.com/JungyoKim/WirDrop.git 7c5308ca7fb9ee3d375e4c4ca93f7f9d6a7542a6
 Get-Repo quickshare-cli https://github.com/adityatelange/quickshare-cli-py.git 891c73b88720587470cec602bfe5a9cc321ef25a
 Get-Repo androp https://github.com/TakeruF/androp.git e16323d9adfc14af0683b5e8f602a14760516e45
 
@@ -82,6 +80,10 @@ Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/intel/iwl
 Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm" `
          "$fwDir\iwlwifi-ma-b0-gf-a0.pnvm" '9D540DDE17B8FCE6BC08D39AC7745BAFA724B6D49825C745AEB5650223424D98'
 'iwlwifi-ma-b0-gf-a0-89.ucode + pnvm (Ma-gf, AX211 on Meteor Lake)'
+# Ma-hr: the AX201 on Meteor Lake (8086:7E40, HR2 radio 0x10a, #331), API 89 MLD (no external PNVM).
+Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode" `
+         "$fwDir\iwlwifi-ma-b0-hr-b0-89.ucode" '50E64CC84D5E993745E12014B8842AED2D7DD22F5B01631E3672169FC81A1090'
+'iwlwifi-ma-b0-hr-b0-89.ucode (Ma-hr, AX201 on Meteor Lake)'
 
 # MT7902 firmware: three files, not a clone of all of linux-firmware. From its
 # GitLab copy: git.kernel.org answers scripts with a bot check page.
@@ -116,6 +118,16 @@ foreach ($f in @(@('WIFI_RAM_CODE_MT7925_1_1.bin', '329C0E27F780550789E4EBA47452
            (Join-Path $mt7925Fw $f[0]) $f[1]
 }
 "linux-firmware (MT7925) @ $($lfw.Substring(0, 7))"
+
+# MT7927 (MT6639 firmware, mediatek/mt7927/), driven by mtradio --mt7927.
+$mt7927Fw = Join-Path $tp 'linux-firmware-mt7927'
+New-Item -ItemType Directory -Force $mt7927Fw | Out-Null
+foreach ($f in @(@('WIFI_RAM_CODE_MT6639_2_1.bin', 'E841F5ED4FE547FF2F15275A2F330BB19A253DB92E3E59CBDFD8581D72B2582D'),
+                 @('WIFI_MT6639_PATCH_MCU_2_1_hdr.bin', '7A5AACF68ED8526C1D94BA962F84046496B3909562DECF8BB690CFBD8DE5B65E'))) {
+  Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/mediatek/mt7927/$($f[0])" `
+           (Join-Path $mt7927Fw $f[0]) $f[1]
+}
+"linux-firmware (MT7927) @ $($lfw.Substring(0, 7))"
 
 # Realtek RTL8922AE firmware and licence from the same pinned linux-firmware commit.
 Get-Rtw89Firmware

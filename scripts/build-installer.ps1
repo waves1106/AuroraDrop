@@ -11,6 +11,7 @@
 # -Offline skips the downloads (Python embeddable, TAP-Windows) and uses what
 # build\downloads already holds.
 param([switch]$Offline, [string]$PythonVersion = '3.12.8', [Parameter(Mandatory)][string]$TapBundle)
+throw 'AuroraDrop 1.1.0 is a source release. Windows installation and binary distribution are disabled.'
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -72,23 +73,6 @@ New-Item -ItemType Directory -Force "$stage\scripts" | Out-Null
 Copy-Item "$repo\installer\airdrop-beacon.ps1" "$stage\scripts\"
 
 'apple id sign-in (Contacts Only)'
-# WirDrop's appleid.exe (64-bit) and appleid-anisette.exe (32-bit, it loads iCloud's
-# own AOSKit): the client runs them to sign in to an Apple ID and keep the AirDrop
-# certificate fresh. Needs Rust; without it the setting stays off (Everyone only).
-$wd = "$repo\third_party\WirDrop"
-if ((Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path "$wd\Cargo.toml")) {
-  & python -I "$PSScriptRoot\patch-appleid.py" $wd
-  if ($LASTEXITCODE -ne 0) { throw 'appleid patch failed' }
-  Push-Location $wd
-  try {
-    cargo build --release --locked -q -p wirdrop-appleid
-    if ($LASTEXITCODE -ne 0) { throw 'appleid build failed' }
-    cargo build --release --locked -q -p wirdrop-appleid-anisette --target i686-pc-windows-msvc
-    if ($LASTEXITCODE -ne 0) { throw 'appleid-anisette build failed' }
-  } finally { Pop-Location }
-  New-Item -ItemType Directory -Force "$stage\appleid" | Out-Null
-  Copy-Item "$wd\target\release\appleid.exe", "$wd\target\i686-pc-windows-msvc\release\appleid-anisette.exe", "$wd\LICENSE" "$stage\appleid\"
-} else { '  (no Rust or no third_party\WirDrop: Apple ID sign-in left out)' }
 
 'driver'
 & "$repo\driver\regproxy\build.ps1" | Out-Null

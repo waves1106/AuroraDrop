@@ -450,17 +450,20 @@ bool IwxDevice::alloc_rings(std::string &error) {
             " needed)";
     return false;
   }
-  /* Station TX A-MPDU ring (TID 0): optional, falls back to _staq if DMA is tight. */
-  if (!make_ring(_sta_aggq, tx_count, 0, kTxPayloadSlot)) {
-    _log("station: no DMA memory for TX aggregation ring; sending unaggregated");
-    _sta_aggq = TxRing{};
-  }
-  /* Experimental A-MPDU sending: its own ring for the peer's TID 0. Only when
-   * asked for, so the default memory need is unchanged; without it the radio
-   * just sends as before. */
+  /* Experimental A-MPDU sending: its own ring for the peer's TID 0. Allocated
+   * before _sta_aggq so AirDrop keeps first claim on a 16-page contiguous run. */
   if (_opt.aggregate && !make_ring(_aggq, kAggQueueSize, 0, kTxPayloadSlot)) {
     _log("aggregate: no DMA memory for its ring; sending without A-MPDU");
     _aggq = TxRing{};
+  }
+  /* Station TX A-MPDU ring (TID 0): prefer 256 entries (Gen3 minimum BA queue
+   * depth for hardware aggregation), falling back to tx_count or _staq. */
+  if (!make_ring(_sta_aggq, kAggQueueSize, 0, kTxPayloadSlot)) {
+    _sta_aggq = TxRing{};
+    if (!make_ring(_sta_aggq, tx_count, 0, kTxPayloadSlot)) {
+      _log("station: no DMA memory for TX aggregation ring; sending unaggregated");
+      _sta_aggq = TxRing{};
+    }
   }
   _cmd_slots.resize(cmd_count);
   _cmd_big.resize(cmd_count);
@@ -709,41 +712,6 @@ void IwxDevice::set_ltr() {
 
 /* iwx_start_fw + iwx_ctxt_info_init + iwx_load_firmware, waiting for ALIVE
  * by polling instead of sleeping on the interrupt. */
-namespace {
-/* The largest PNVM section (SEC_RT data of one PNVM_SKU block) for this MAC
- * and radio type, to reserve its buffer before the SKU is known. */
-size_t pnvm_max_section(const std::vector<uint8_t> &raw, uint32_t mac, uint32_t rf) {
-  const auto u32 = [](const uint8_t *p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; };
-  const auto u16 = [](const uint8_t *p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8; };
-  size_t best = 0, cur = 0;
-  bool in_block = false, hw = false;
-  const uint8_t *d = raw.data();
-  size_t len = raw.size();
-  while (len >= 8) {
-    const uint32_t type = u32(d), tl = u32(d + 4);
-    d += 8;
-    len -= 8;
-    if (len < tl) break;
-    if (type == IWX_UCODE_TLV_PNVM_SKU) {
-      if (in_block && hw) best = std::max(best, cur);
-      in_block = true;
-      hw = false;
-      cur = 0;
-    } else if (in_block && type == IWX_UCODE_TLV_HW_TYPE && tl >= 4) {
-      hw = hw || (u16(d) == mac && u16(d + 2) == rf);
-    } else if (in_block && type == IWX_UCODE_TLV_SEC_RT && tl >= 4 && u32(d) != 0xddddeeee) {
-      cur += tl - 4;
-    }
-    const size_t step = roundup(tl, 4);
-    if (step > len) break;
-    d += step;
-    len -= step;
-  }
-  if (in_block && hw) best = std::max(best, cur);
-  return best;
-}
-} // namespace
-
 bool IwxDevice::load_firmware(std::string &error) {
   if (!prepare_card_hw()) {
     error = "card not ready before firmware load";
@@ -853,9 +821,9 @@ bool IwxDevice::load_firmware(std::string &error) {
       }
     }
     if (pnvm_data && pnvm_len) {
+      const auto chunks = pnvm_max_chunks(pnvm_data, pnvm_len, cards::mac_type(_hw_rev),
+                                          cards::rf_type(_hw_rf_id));
       if (_fw.has_capa(IWX_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG)) {
-        const auto chunks = pnvm_max_chunks(pnvm_data, pnvm_len, cards::mac_type(_hw_rev),
-                                            cards::rf_type(_hw_rf_id));
         if (!chunks.empty()) {
           _pnvm_desc = _dma.alloc(sizeof(iwx_prph_scratch_mem_desc_addr_array), 4096);
           _pnvm_chunks.clear();
@@ -871,8 +839,9 @@ bool IwxDevice::load_firmware(std::string &error) {
             return false;
           }
         }
-      } else if (const size_t max_section = pnvm_max_section(_pnvm_raw, cards::mac_type(_hw_rev),
-                                                             cards::rf_type(_hw_rf_id))) {
+      } else if (!chunks.empty()) {
+        size_t max_section = 0;
+        for (size_t sz : chunks) max_section += sz;
         /* Only this card's largest section (at most 4 pages), not the file. */
         _pnvm_buf = _dma.alloc(std::max(max_section, kPnvmPagesMax * DmaPool::kPageBytes), 4096);
         if (!_pnvm_buf) {
@@ -1346,6 +1315,15 @@ bool IwxDevice::stop() {
   if (!_proxy.is_open()) return true;
   bool clean = true;
   if (_open || !_fw_sections.empty()) {
+    /* The driver's host process died (#346): nothing stopped the card, and it
+     * writes into our pages until it is reset. Reach it again before this
+     * process ends and Windows reuses them. */
+    if (_proxy.failed()) {
+      const bool back = _proxy.reopen(10000);
+      _log(back ? "register proxy reopened; stopping the card's DMA"
+                : "register proxy did not come back; the card's DMA could not be stopped");
+      if (!back) clean = false;
+    }
     /* iwx_stop_device: stop receive DMA, then the bus master, then reset. */
     if (nic_lock()) {
       if (gen3()) write_umac_prph(IWX_RFH_RXF_DMA_CFG_GEN3, 0);
@@ -1381,9 +1359,17 @@ bool IwxDevice::stop() {
   _listener_spent = _listener_restart_requested = false;
   _listener_epoch = 0;
   _sta_link_added = _sta_link_active = _sta_paused = false;
+  _sta_phy_added = _sta_mac_added = _sta_binding_added = _sta_sta_added = _sta_queue_enabled = false;
+  _sta_agg_queue_enabled = _sta_agg_active = _sta_shared_binding = _sta_assoc = _sta_tlc = false;
+  _sta_session_prot = _sta_mfp = false;
+  _same_chan_probe = false;
   _use_mld = false;
   _ba_station = _agg_queue_enabled = _agg_active = false;
   _ba_tids = 0;
+  _sta_ba_tids = 0;
+  std::memset(_ba_baid, 0xff, sizeof(_ba_baid));
+  std::memset(_sta_baid, 0xff, sizeof(_sta_baid));
+  _last_rx_doorbell = ~0u;
   _ma_link_bssid = false;
   for (auto &p : _bz_peers) p = BzPeer{};
   _reorder.clear();
@@ -1596,9 +1582,9 @@ int IwxDevice::update_mcc(const std::string &alpha2, int source, std::string *go
                         ", status " + std::to_string(status) + "):";
   for (uint32_t i = 0; i < n && i < nitems(kNvmChannels); i++) {
     const uint8_t ch = kNvmChannels[i];
-    if (ch != 6 && ch != 36 && ch != 44 && ch != 149) continue;
     const uint32_t flags = le32toh(channels[i]);
     _chan_flags[ch] = flags;
+    if (ch != 6 && ch != 36 && ch != 44 && ch != 149) continue;
     summary += " ch" + std::to_string(ch) + "=" +
                (!(flags & IWX_NVM_CHANNEL_VALID) ? "off"
                 : (flags & IWX_NVM_CHANNEL_ACTIVE) ? "active"
@@ -1653,6 +1639,17 @@ bool IwxDevice::set_promiscuous(bool on) {
   const int err = use_mld() ? mld_mac_cmd(IWX_FW_CTXT_ACTION_MODIFY) : mac_ctxt_cmd(IWX_FW_CTXT_ACTION_MODIFY);
   nic_unlock();
   if (err) _log("promiscuous change failed (" + std::to_string(err) + ")");
+  return err == 0;
+}
+
+bool IwxDevice::set_same_channel_probe(bool on) {
+  if (on == _same_chan_probe) return true;
+  _same_chan_probe = on;
+  if (!_mac_added || mld_path()) return true;
+  if (!nic_lock()) return false;
+  const int err = mac_ctxt_cmd(IWX_FW_CTXT_ACTION_MODIFY);
+  nic_unlock();
+  if (err) _log("same-channel probe change failed (" + std::to_string(err) + ")");
   return err == 0;
 }
 
@@ -1961,6 +1958,8 @@ bool IwxDevice::add_rx_ba(const uint8_t peer[6], unsigned tid, uint16_t ssn, uin
     cmd.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
     status = IWX_ADD_STA_SUCCESS;
     send_cmd_status(IWX_ADD_STA, &cmd, sizeof(cmd), &status);
+    _reorder.close(_ba_baid[tid]);
+    _ba_baid[tid] = 0xff;
     _ba_tids &= static_cast<uint8_t>(~(1u << tid));
   }
   if (!((_ba_tids >> tid) & 1)) {
@@ -1980,10 +1979,27 @@ bool IwxDevice::add_rx_ba(const uint8_t peer[6], unsigned tid, uint16_t ssn, uin
       _log("Block Ack: session refused (err " + std::to_string(err) + ", status " + hex(status) + ")");
       return false;
     }
+    const unsigned baid = (status & IWX_ADD_STA_BAID_MASK) >> IWX_ADD_STA_BAID_SHIFT;
+    if (baid >= 0x7fu || baid >= RxReorder::kMaxBaid) {
+      iwx_add_sta_cmd rm{};
+      rm.sta_id = kBaStation;
+      rm.mac_id_n_color = htole32(IWX_FW_CMD_ID_AND_COLOR(0, 0));
+      rm.add_modify = IWX_STA_MODE_MODIFY;
+      rm.remove_immediate_ba_tid = static_cast<uint8_t>(tid);
+      rm.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
+      uint32_t rm_status = IWX_ADD_STA_SUCCESS;
+      send_cmd_status(IWX_ADD_STA, &rm, sizeof(rm), &rm_status);
+      nic_unlock();
+      _log("Block Ack: BAID " + std::to_string(baid) + " out of range, declining (tid " +
+           std::to_string(tid) + ")");
+      return false;
+    }
     _ba_tids |= static_cast<uint8_t>(1u << tid);
     _ba_token[tid] = token;
-    _log("Block Ack: receive session open, tid " + std::to_string(tid) + ", window " +
-         std::to_string(window));
+    _ba_baid[tid] = static_cast<uint8_t>(baid);
+    _reorder.open(baid, ssn, window);
+    _log("Block Ack: receive session open (BAID " + std::to_string(baid) + "), tid " +
+         std::to_string(tid) + ", window " + std::to_string(window));
   }
   nic_unlock();
   return true;
@@ -2000,6 +2016,9 @@ bool IwxDevice::ensure_ba_station(const uint8_t peer[6]) {
     iwx_rm_sta_cmd rm{};
     rm.sta_id = kBaStation;
     send_cmd(IWX_REMOVE_STA, &rm, sizeof(rm), false, nullptr);
+    for (unsigned t = 0; t < 8; t++)
+      if ((_ba_tids >> t) & 1) _reorder.close(_ba_baid[t]);
+    std::memset(_ba_baid, 0xff, sizeof(_ba_baid));
     _ba_station = false;
     _ba_tids = 0;
     _agg_queue_enabled = false;
@@ -2133,10 +2152,12 @@ bool IwxDevice::agg_enable(bool on) {
   if (on && ok) {
     _agg_active = true;
     _promisc = false;
+    _same_chan_probe = false;
     if (_mac_added) mac_ctxt_cmd(IWX_FW_CTXT_ACTION_MODIFY);
   } else if (!on && _agg_active) {
     _agg_active = false;
-    _promisc = true;
+    _promisc = !same_channel_station();
+    _same_chan_probe = false;
     if (_mac_added) mac_ctxt_cmd(IWX_FW_CTXT_ACTION_MODIFY);
   }
   nic_unlock();
@@ -2272,6 +2293,7 @@ bool IwxDevice::remove_rx_ba(unsigned tid, const uint8_t *peer) {
     return ok;
   }
   if (tid >= 8 || !((_ba_tids >> tid) & 1)) return true;
+  if (peer && (!_ba_station || std::memcmp(_ba_peer, peer, 6) != 0)) return true;
   if (!nic_lock()) return false;
   iwx_add_sta_cmd cmd{};
   cmd.sta_id = 3;
@@ -2281,8 +2303,21 @@ bool IwxDevice::remove_rx_ba(unsigned tid, const uint8_t *peer) {
   cmd.modify_mask = IWX_STA_MODIFY_REMOVE_BA_TID;
   uint32_t status = IWX_ADD_STA_SUCCESS;
   const int err = send_cmd_status(IWX_ADD_STA, &cmd, sizeof(cmd), &status);
-  nic_unlock();
+  const uint8_t baid = _ba_baid[tid];
+  _ba_baid[tid] = 0xff;
   _ba_tids &= static_cast<uint8_t>(~(1u << tid));
+  /* Drop the peer station once no receive TID or TX aggregate queue needs it,
+   * so restoring promiscuous receive does not leave a station whose unicast
+   * ACKs the firmware suppresses under IN_PROMISC (ForbiddenItlwm PR #57). */
+  if (_ba_tids == 0 && _ba_station && !_agg_queue_enabled && !_agg_active) {
+    iwx_rm_sta_cmd rm{};
+    rm.sta_id = 3;
+    send_cmd(IWX_REMOVE_STA, &rm, sizeof(rm), false, nullptr);
+    _ba_station = false;
+    _ba_epoch++;
+  }
+  nic_unlock();
+  _reorder.close(baid);
   return err == 0;
 }
 
@@ -2411,28 +2446,43 @@ int IwxDevice::mac_ctxt_cmd(uint32_t action) {
    * 0.1.28 stripped IN_CONTROL_AND_MGMT / IN_PROMISC during asking and the
    * firmware dropped every ADDBA Response (asks 80, agreed 0, #4).
    *
-   * When BaFilter clears IN_PROMISC during an RX Block Ack session without TX
+   * When IN_PROMISC is cleared for a Block Ack peer station without TX
    * aggregation (!_promisc && _ba_station && !_agg_active), the MAC context
    * must still carry kAwdlBssid and basic ACK rates — leaving bssid_addr as
    * kBroadcast while IN_PROMISC is off made AX211/AX210 firmware drop unicast
    * AWDL frames (ICMP, TCP ACKs, mDNS QU replies) (#30, #118, #122). */
+  const bool same_chan_sta = same_channel_station();
   const bool ba_listener =
       _opt.mac_type == MacType::Listener && _opt.aggregate && _agg_active && !_promisc && _ba_station;
   const bool rx_ba_filtered =
       _opt.mac_type == MacType::Listener && !_promisc && _ba_station;
+  const bool awdl_bssid_mode = same_chan_sta || ba_listener || rx_ba_filtered;
   std::memcpy(cmd.bssid_addr,
-              (_opt.mac_type == MacType::Listener && !ba_listener && !rx_ba_filtered) ? kBroadcast : kAwdlBssid, 6);
-  if (_opt.mac_type != MacType::Listener || ba_listener || rx_ba_filtered) {
+              (_opt.mac_type == MacType::Listener && !awdl_bssid_mode) ? kBroadcast : kAwdlBssid, 6);
+  if (_opt.mac_type != MacType::Listener || awdl_bssid_mode) {
     /* ACK rates: the OFDM basics on 5 GHz, CCK and OFDM on 2.4 GHz. */
     cmd.cck_rates = htole32(_channel <= 14 ? 0x0f : 0);
     cmd.ofdm_rates = htole32(0x15); /* 6, 12, 24 */
     if (_opt.mac_type != MacType::Listener) cmd.qos_flags = htole32(IWX_MAC_QOS_FLG_TGN);
   }
-  cmd.filter_flags = htole32(ba_listener ? IWX_MAC_FILTER_ACCEPT_GRP
-                                         : (_promisc ? IWX_MAC_FILTER_IN_PROMISC : 0u) |
-                                               IWX_MAC_FILTER_IN_CONTROL_AND_MGMT | IWX_MAC_FILTER_ACCEPT_GRP |
-                                               IWX_MAC_FILTER_IN_BEACON | IWX_MAC_FILTER_IN_PROBE_REQUEST |
-                                               IWX_MAC_FILTER_IN_CRC32);
+  uint32_t filter = 0;
+  if (ba_listener) {
+    filter = IWX_MAC_FILTER_ACCEPT_GRP;
+  } else if (same_chan_sta) {
+    /* ForbiddenItlwm Filter 3 + PR #47 on the station's channel: keep
+     * IN_PROMISC off so MAC 0 never steals MAC 1's encrypted unicast frames
+     * (0x071b / no hardware ACK), except during a bounded <= 250 ms ADDBA
+     * response probe window. */
+    filter = _same_chan_probe
+                 ? (IWX_MAC_FILTER_IN_PROMISC | IWX_MAC_FILTER_IN_CONTROL_AND_MGMT | IWX_MAC_FILTER_ACCEPT_GRP)
+                 : IWX_MAC_FILTER_ACCEPT_GRP;
+  } else {
+    filter = (_promisc ? IWX_MAC_FILTER_IN_PROMISC : 0u) |
+             IWX_MAC_FILTER_IN_CONTROL_AND_MGMT | IWX_MAC_FILTER_ACCEPT_GRP |
+             IWX_MAC_FILTER_IN_BEACON | IWX_MAC_FILTER_IN_PROBE_REQUEST |
+             IWX_MAC_FILTER_IN_CRC32;
+  }
+  cmd.filter_flags = htole32(filter);
   if (_opt.mac_type == MacType::Ibss) {
     cmd.ibss.bi = htole32(100);
     cmd.ibss.bi_reciprocal = htole32(iwx_reciprocal(100));
@@ -3072,7 +3122,7 @@ bool IwxDevice::set_channel(uint8_t channel, unsigned width_mhz) {
   _width = width_mhz;
   /* Changing band under a live binding is what itlwm refuses (it asserts the
    * firmware on CDB parts); a modify within one band is safe. */
-  if (_sta_shared_binding && channel != _sta.channel) {
+  if (_sta_shared_binding && (channel != _sta.channel || (_sta_assoc && width_mhz < _sta.width))) {
     _log("channel change skipped while station shares binding on channel " + std::to_string(_sta.channel));
     _channel = old_channel;
     _width = old_width;
@@ -3165,13 +3215,19 @@ void IwxDevice::kick_data() {
   wr(IWX_HBUS_TARG_WRPTR, (_dataq.qid << 16) | _dataq.cur);
 }
 
-int IwxDevice::sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt) {
+int IwxDevice::sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt, bool kick) {
   if (!_sta_queue_enabled || _fw_error) return -1;
   if (_sta_paused) {
     _sta_pause_dropped++;
     return -1;
   }
-  return transmit_on(_staq, frame, len, rate, encrypt);
+  return transmit_on(_staq, frame, len, rate, encrypt, kick);
+}
+
+void IwxDevice::sta_kick_tx() {
+  if (!_sta_queue_enabled || _fw_error || _sta_paused) return;
+  plat_fence();
+  wr(IWX_HBUS_TARG_WRPTR, (_staq.qid << 16) | _staq.cur);
 }
 
 int IwxDevice::transmit_on(TxRing &ring, const uint8_t *frame, size_t len, const TxRate &rate,
@@ -3324,7 +3380,7 @@ int IwxDevice::poll() {
   if (!_rx_stat) return 0;
   if (_cmd_depth == 0) {
     deliver_deferred();
-    if (mld_path()) _reorder.expire(now_us());
+    _reorder.expire(now_us());
   }
   /* Bz publishes a 16-bit producer index in the status word and 4-byte
    * completions carrying the buffer's rbid; the older families use
@@ -3374,8 +3430,11 @@ int IwxDevice::poll() {
     }
     /* The card wants the free index in multiples of 8 (iwx_notif_intr). */
     const unsigned frontier = _rx_inflight.empty() ? _rx_cur : _rx_inflight.front();
-    const unsigned w = frontier == 0 ? IWX_RX_MQ_RING_COUNT - 1 : frontier - 1u;
-    ring_rx_doorbell(w & ~7u);
+    const unsigned w = (frontier == 0 ? IWX_RX_MQ_RING_COUNT - 1 : frontier - 1u) & ~7u;
+    if (w != _last_rx_doorbell) {
+      _last_rx_doorbell = w;
+      ring_rx_doorbell(w);
+    }
   }
   return handled;
 }
@@ -3442,16 +3501,16 @@ void IwxDevice::handle_packet(const uint8_t *raw, size_t len) {
   case IWX_REPLY_RX_MPDU_CMD:
     handle_mpdu(payload, plen, (le32toh(pkt->len_n_flags) & IWX_FH_RSCSR_RADA_EN) != 0);
     break;
-  /* Block Ack reordering (Bz only): the firmware lets out frames up to an NSSN
-   * after a timeout of its own or a BAR (iwl_mvm_rx_frame_release). */
+  /* Block Ack reordering (MQ-RX and MLD): the firmware lets out frames up to an
+   * NSSN after a timeout of its own or a BAR (iwl_mvm_rx_frame_release). */
   case IWX_FRAME_RELEASE:
-    if (mld_path() && plen >= sizeof(iwx_frame_release)) {
+    if (plen >= sizeof(iwx_frame_release)) {
       const auto *r = reinterpret_cast<const iwx_frame_release *>(payload);
       _reorder.release(r->baid, static_cast<uint16_t>(le16toh(r->nssn) & 0xfff));
     }
     break;
   case IWX_BAR_FRAME_RELEASE:
-    if (mld_path() && plen >= sizeof(iwx_bar_frame_release)) {
+    if (plen >= sizeof(iwx_bar_frame_release)) {
       const auto *r = reinterpret_cast<const iwx_bar_frame_release *>(payload);
       const uint32_t info = le32toh(r->ba_info);
       _reorder.release((info & IWX_BAR_FRAME_RELEASE_BAID_MASK) >> 24,
@@ -3595,15 +3654,24 @@ void IwxDevice::handle_mpdu(const uint8_t *payload, size_t len, bool rada) {
   if (mpdu_len < 10 || mpdu_len > len - desc_size) return;
   const uint8_t *frame = payload + desc_size;
 
-  /* The firmware pads two bytes after the header of some frames. */
-  std::vector<uint8_t> &unpadded = _unpadded;
+  /* The firmware pads two bytes after the header of some frames. Keep the
+   * unpadded copy local to this call so nested RX polling during send_cmd()
+   * cannot overwrite a frame still being processed by an outer handler. */
+  uint8_t unpadded_stack[2600];
+  std::vector<uint8_t> unpadded_heap;
   if (desc->mac_flags2 & IWX_RX_MPDU_MFLG2_PAD) {
     const size_t h = hdrlen_80211(frame, mpdu_len);
     if (!h || h + 2 > mpdu_len) return;
-    unpadded.assign(frame, frame + h);
-    unpadded.insert(unpadded.end(), frame + h + 2, frame + mpdu_len);
-    frame = unpadded.data();
-    mpdu_len -= 2;
+    const size_t out_len = mpdu_len - 2;
+    uint8_t *dst = unpadded_stack;
+    if (out_len > sizeof(unpadded_stack)) {
+      unpadded_heap.resize(out_len);
+      dst = unpadded_heap.data();
+    }
+    std::memcpy(dst, frame, h);
+    std::memcpy(dst + h, frame + h + 2, out_len - h);
+    frame = dst;
+    mpdu_len = out_len;
   }
   /* A trailing FCS some firmware appends is removed once, in radio_main
    * (awdl::strip_valid_fcs checks it against the frame's CRC). */
@@ -3617,11 +3685,6 @@ void IwxDevice::handle_mpdu(const uint8_t *payload, size_t len, bool rada) {
   const uint32_t rnf = le32toh(gen3() ? desc->v3.rate_n_flags : desc->v1.rate_n_flags);
   RxFrame f{frame, mpdu_len, static_cast<int8_t>(energy < -127 ? -127 : energy), channel, rnf,
             le16toh(desc->status), rada};
-  if (!mld_path()) {
-    /* Non-Bz cards keep the direct v2.2.13 RX fast path without host reorder. */
-    emit_rx(f);
-    return;
-  }
   const uint32_t reorder_data = le32toh(desc->reorder_data);
   const bool amsdu = (desc->mac_flags2 & IWX_RX_MPDU_MFLG2_AMSDU) != 0;
   const bool last = (desc->amsdu_info & IWX_RX_MPDU_AMSDU_LAST_SUBFRAME) != 0;

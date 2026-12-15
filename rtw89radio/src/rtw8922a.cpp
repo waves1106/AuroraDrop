@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -46,7 +47,7 @@ bool poll_reg(Rtw89Proxy& proxy, uint32_t address, uint32_t mask, uint32_t expec
     do {
         value = proxy.read32(address);
         if (proxy.failed()) break;
-        if ((value & mask) == expected) return true;
+        if (!invalid_mmio(value) && (value & mask) == expected) return true;
         std::this_thread::sleep_for(1ms);
     } while (std::chrono::steady_clock::now() < deadline);
     std::ostringstream out;
@@ -67,6 +68,12 @@ constexpr std::array<RingRegisters, 2> rx_regs{{
     {R_BE_RXQ0_RXBD_NUM_V1, R_BE_RXQ0_RXBD_IDX_V1, R_BE_RXQ0_RXBD_DESA_L_V1},
     {R_BE_RPQ0_RXBD_NUM_V1, R_BE_RPQ0_RXBD_IDX_V1, R_BE_RPQ0_RXBD_DESA_L_V1},
 }};
+
+constexpr uint8_t kAwDlPeerMacId = 1;
+// RTL8922A places standard receive BA CAM entries after eight dynamic slots.
+constexpr uint8_t kFirstStaticBaCamEntry = 8;
+// Like the MediaTek backend, keep a few slots clear in a 64-frame BA window.
+constexpr uint16_t kMaxAmpduInFlight = 60;
 
 // pci.h: B_BE_HAXI_MST_BUSY. Include the master as well as all channel bits.
 constexpr uint32_t dma_busy = B_BE_HAXI_MST_BUSY | DMA_BUSY1_CHECK_BE | B_BE_RXQ0_BUSY_V1 | B_BE_RPQ0_BUSY_V1;
@@ -101,6 +108,58 @@ bool setup_pcie_power(Rtw89Proxy& proxy, uint8_t cv) {
         !proxy.clear32(R_BE_PCIE_PS_CTRL, B_BE_CMAC_EXIT_L1_EN)) return false;
     return cv == 0 || (proxy.set32(R_BE_EFUSE_CTRL_2_V1, B_BE_R_SYM_AUTOLOAD_WITH_PMC_SEL) &&
                        proxy.set32(R_BE_PCIE_LAT_CTRL, B_BE_SYM_AUX_CLK_SEL));
+}
+
+bool disable_pcie_link_power(Rtw89Proxy& proxy, std::string& warning) {
+    // pci_be.c: the ASPM, L1SS and CLKREQ disable paths. The BAR proxy cannot
+    // verify host PCI configuration, and a native driver can leave these enabled.
+    constexpr std::array fields{
+        std::pair{R_BE_PCIE_MIX_CFG, B_BE_ASPM_CTRL_L1 | B_BE_L1SUB_ENABLE},
+        std::pair{R_BE_PCIE_LAT_CTRL, B_BE_CLK_REQ_LAT_MASK},
+        std::pair{R_BE_L1_CLK_CTRL, B_BE_CLK_PM_EN},
+    };
+    std::ostringstream warn;
+    for (const auto& [reg, mask] : fields) {
+        const auto before = proxy.read32(reg);
+        if (proxy.failed() || invalid_mmio(before)) return false;
+        if (!(before & mask)) continue;
+        if (!proxy.write32(reg, before & ~mask)) return false;
+        const auto after = proxy.read32(reg);
+        if (proxy.failed() || invalid_mmio(after)) return false;
+        if (after & mask) {
+            if (warn.tellp() > 0) warn << "; ";
+            warn << "0x" << std::hex << reg << " before=0x" << before << " after=0x" << after;
+        }
+    }
+    if (warn.tellp() > 0) warning = "PCIe link-power bits stayed set: " + warn.str();
+    return true;
+}
+
+bool setup_pcie_ser(Rtw89Proxy& proxy, uint8_t cv, std::string& warning) {
+    // pci_be.c: RTL8922A cut handling in rtw89_pci_ser_setting_be.
+    if (!proxy.write32(R_BE_PL1_DBG_INFO, 0) ||
+        !proxy.clear32(R_BE_SER_PL1_CTRL, B_BE_PL1_SER_PL1_EN)) return false;
+
+    constexpr uint32_t sources = B_BE_SER_PMU_IMR | B_BE_SER_PM_MASTER_IMR |
+        B_BE_SER_LTSSM_IMR | B_BE_SER_PM_CLK_MASK | B_BE_SER_PCLKREQ_ACK_MASK;
+    if (cv >= 2) {
+        // As on Linux, a stale ISR that fails to clear is diagnostic.
+        const auto deadline = std::chrono::steady_clock::now() + 1ms;
+        uint32_t isr;
+        do {
+            isr = proxy.read32(R_BE_REG_PL1_ISR);
+            if (proxy.failed() || invalid_mmio(isr)) return false;
+        } while (isr && std::chrono::steady_clock::now() < deadline);
+        if (isr) {
+            std::ostringstream out;
+            out << "PCIe SER clear poll timed out, PL1_ISR=0x" << std::hex << isr;
+            warning = out.str();
+        }
+    }
+    if (!update32(proxy, R_BE_SER_PL1_CTRL, B_BE_PL1_TIMER_UNIT_MASK, 2)) return false;
+    if (cv < 2) return proxy.clear32(R_BE_REG_PL1_MASK, sources | B_BE_SER_L1SUB_IMR);
+    return proxy.set32(R_BE_SER_PL1_CTRL, B_BE_PL1_SER_PL1_EN) &&
+           update32(proxy, R_BE_REG_PL1_MASK, sources | B_BE_SER_L1SUB_IMR, sources);
 }
 
 bool prepare_download(Rtw89Proxy& proxy, std::string& error) {
@@ -232,44 +291,167 @@ bool init_rfk_pll(Rtw89Proxy& proxy, std::string& error) {
            xtal_write(proxy, 0x16, static_cast<uint8_t>(value | 0x38), 0xff, error);
 }
 
+struct NctlRmw { uint32_t address, before; };
+enum class BusProbes : size_t { Dmac = 1, Bb = 2, Rf = 4 };
+
+// Read these before TX-power setup and again on failure, without acknowledging
+// interrupts or accessing the unused CMAC1 register window.
+constexpr std::array kBringupMarkers{
+    std::pair{"SYS_PW_CTRL", R_BE_SYS_PW_CTRL}, std::pair{"IC_PWR_STATE", R_BE_IC_PWR_STATE},
+    std::pair{"FEN_RST_ENABLE", R_BE_FEN_RST_ENABLE}, std::pair{"SYS_CLK_CTRL", R_BE_SYS_CLK_CTRL},
+    std::pair{"DMAC_FUNC_EN", R_BE_DMAC_FUNC_EN}, std::pair{"DMAC_CLK_EN", R_BE_DMAC_CLK_EN},
+    std::pair{"CMAC0_FUNC_EN", R_BE_CMAC_FUNC_EN},
+    std::pair{"FWS1ISR", R_BE_FWS1ISR}, std::pair{"HISR0", R_BE_HISR0},
+    std::pair{"HAXI_HISR00", R_BE_HAXI_HISR00}, std::pair{"PCIE_DMA_ISR", R_BE_PCIE_DMA_ISR},
+    std::pair{"WCPU_FW_CTRL", R_BE_WCPU_FW_CTRL}, std::pair{"HALT_C2H_CTRL", R_BE_HALT_C2H_CTRL},
+    std::pair{"HALT_C2H", R_BE_HALT_C2H},
+};
+
+bool append_bringup_markers(Rtw89Proxy& proxy, std::ostringstream& out) {
+    std::array<REGPROXY_OP, kBringupMarkers.size()> reads{};
+    for (size_t i = 0; i < reads.size(); ++i)
+        reads[i] = {kBringupMarkers[i].second, 0, 4, REGPROXY_READ, 0};
+    if (!proxy.batch(reads)) {
+        out << " markers=unavailable Win32=" << std::dec << GetLastError();
+        return false;
+    }
+    out << std::hex;
+    uint32_t halt_ctrl = 0;
+    std::optional<uint32_t> halt;
+    for (size_t i = 0; i < reads.size(); ++i) {
+        const auto address = reads[i].offset;
+        const auto value = reads[i].value;
+        out << ' ' << kBringupMarkers[i].first << "=0x" << value;
+        if (invalid_phy_read(value)) continue;
+        if (address == R_BE_FWS1ISR && (value & B_BE_PCIE_RXI300_SLVTOUT_INDIC))
+            out << "[PCIe RXI300 slave timeout]";
+        if (address == R_BE_HALT_C2H_CTRL) halt_ctrl = value;
+        if (address == R_BE_HALT_C2H) halt = value;
+    }
+    if (halt && (halt_ctrl & B_BE_HALT_C2H_TRIGGER))
+        out << " halt_reason=[" << rtw89::firmware_halt_reason(*halt) << ']';
+    return true;
+}
+
+bool check_mac_phy_bus(Rtw89Proxy& proxy, const char* stage, std::string& error,
+                       BusProbes scope, bool stage_ok = true,
+                       std::optional<NctlRmw> nctl_rmw = {}) {
+    // One read-only proxy request per checkpoint. Read the debug snapshot only on failure.
+    std::array<REGPROXY_OP, 4> probes{{
+        {R_BE_DMAC_SYS_CR32B, 0, 4, REGPROXY_READ, 0},
+        {R_BE_BBCLK, 0, 4, REGPROXY_READ, 0},
+        {HWSI_READ_STATUS_PATH0, 0, 4, REGPROXY_READ, 0},
+        {HWSI_READ_STATUS_PATH1, 0, 4, REGPROXY_READ, 0},
+    }};
+    const auto active = std::span(probes).first(static_cast<size_t>(scope));
+    const bool probes_read = proxy.batch(active);
+    if (stage_ok && probes_read && !proxy.failed() &&
+        std::ranges::none_of(active, [](const auto& op) { return invalid_phy_read(op.value); }))
+        return true;
+
+    std::ostringstream diagnostic;
+    diagnostic << (stage_ok ? "DMAC/BB bus check failed" : "MAC/PHY operation failed")
+               << " stage=" << stage << std::hex;
+    if (!stage_ok && !error.empty()) diagnostic << " detail=[" << error << ']';
+    if ((probes_read && scope == BusProbes::Rf) || proxy.batch(probes)) {
+        diagnostic << " 0x842c=0x" << probes[0].value;
+        diagnostic << " 0x20000=0x" << probes[1].value
+                   << " HWSI0=0x" << probes[2].value << " HWSI1=0x" << probes[3].value;
+    } else {
+        if (probes_read) diagnostic << " 0x842c=0x" << probes[0].value;
+        diagnostic << " full_probes=unavailable";
+    }
+    if (nctl_rmw)
+        diagnostic << " read[0x" << nctl_rmw->address << "]=0x" << nctl_rmw->before;
+
+    append_bringup_markers(proxy, diagnostic);
+    diagnostic << std::hex;
+    constexpr std::array registers{
+        std::pair{"HCI_OPT_CTRL", R_BE_HCI_OPT_CTRL}, std::pair{"WLLPS_CTRL", rtw8922a_power_detail::kWllpsCtrl},
+        std::pair{"HAXI_INIT", R_BE_HAXI_INIT_CFG1}, std::pair{"HAXI_STOP", R_BE_HAXI_DMA_STOP1},
+        std::pair{"HAXI_BUSY", R_BE_HAXI_DMA_BUSY1},
+        std::pair{"WDE_INI_STATUS", R_AX_WDE_INI_STATUS},
+        std::pair{"PLE_INI_STATUS", R_AX_PLE_INI_STATUS},
+        std::pair{"PCIE_PS_CTRL", R_BE_PCIE_PS_CTRL}, std::pair{"PCIE_MIX_CFG", R_BE_PCIE_MIX_CFG},
+        std::pair{"L1_CLK_CTRL", R_BE_L1_CLK_CTRL}, std::pair{"PCIE_LAT_CTRL", R_BE_PCIE_LAT_CTRL},
+        std::pair{"PL1_DBG_INFO", R_BE_PL1_DBG_INFO}, std::pair{"SER_PL1_CTRL", R_BE_SER_PL1_CTRL},
+        std::pair{"PL1_MASK", R_BE_REG_PL1_MASK}, std::pair{"PL1_ISR", R_BE_REG_PL1_ISR},
+        std::pair{"UDM0", R_BE_UDM0}, std::pair{"UDM1", R_BE_UDM1}, std::pair{"UDM2", R_BE_UDM2},
+        std::pair{"SER_DBG_INFO", R_BE_SER_DBG_INFO}, std::pair{"DMAC_ERR_ISR", R_BE_DMAC_ERR_ISR},
+        std::pair{"CMAC0_ERR_ISR", R_BE_CMAC_ERR_ISR}, std::pair{"TXPWR_ERR_FLAG", R_BE_TXPWR_ERR_FLAG},
+        std::pair{"CLK_GCK", R_BE_BBCLK + 0x1008u}, std::pair{"IQK_DPK_RST", R_BE_BBCLK + 0x0c6cu},
+        std::pair{"TXRFC", R_BE_BBCLK + 0x0c7cu}, std::pair{"NCTL_CFG", R_BE_BBCLK + 0x8000u},
+        std::pair{"NCTL_RW", R_BE_BBCLK + 0x8080u},
+    };
+    std::array<REGPROXY_OP, registers.size()> snapshot{};
+    for (size_t i = 0; i < snapshot.size(); ++i)
+        snapshot[i] = {registers[i].second, 0, 4, REGPROXY_READ, 0};
+    if (proxy.batch(snapshot)) {
+        for (size_t i = 0; i < snapshot.size(); ++i)
+            diagnostic << ' ' << registers[i].first << "=0x" << snapshot[i].value;
+    } else {
+        diagnostic << " snapshot=unavailable";
+    }
+    error = diagnostic.str();
+    return false;
+}
+
 bool init_rf_nctl(Rtw89Proxy& proxy, const rtw89::ElmElement& nctl, std::string& error) {
-    // phy_be.c: rtw89_phy_preinit_rf_nctl_be and rtw89_phy_gen_be.
-    constexpr uint32_t phy = 0x20000;
+    // phy_be.c: SCC branch of rtw89_phy_preinit_rf_nctl_be.
+    constexpr uint32_t R_CLK_GCK = 0x1008, R_IQK_DPK_RST = 0x0c6c, R_TXRFC = 0x0c7c;
     struct Field { uint32_t address, mask, value; };
     constexpr std::array settings{
         Field{0xe464, 0x18000000, 3},  // R_GOTX_IQKDPK_C0
         Field{0xe564, 0x18000000, 3},  // R_GOTX_IQKDPK_C1
         Field{0x2ab8, 0x10000000, 1},  // R_IQKDPK_HC
-        Field{0x1008, 0x01ffffff, 0x00fffff}, // R_CLK_GCK
+        Field{R_CLK_GCK, 0x01ffffff, 0x00fffff},
         Field{0x0c60, 0x00000003, 3},  // R_IOQ_IQK_DPK
-        Field{0x0c6c, 0x00000001, 1},  // R_IQK_DPK_RST
+        Field{R_IQK_DPK_RST, 0x00000001, 1},
         Field{0xe4ac, 0x08000000, 1},  // R_IQK_DPK_PRST
         Field{0xe5ac, 0x08000000, 1},  // R_IQK_DPK_PRST_C1
-        Field{0x0c7c, 0x00e00000, 1},  // R_TXRFC
+        Field{R_TXRFC, 0x00e00000, 1},
         Field{0x0c70, 0x00000200, 1},  // B_RX_CFIR_PATH_EN
         Field{0x0c70, 0x00000060, 3},  // B_RX_CFIR_PATH
     };
+    if (!check_mac_phy_bus(proxy, "nctl-preinit-before", error, BusProbes::Rf)) return false;
     for (const auto& setting : settings) {
-        if (!update32(proxy, phy + setting.address, setting.mask, setting.value)) {
-            error = "could not enable RF NCTL clocks and resets";
+        const auto address = R_BE_BBCLK + setting.address;
+        const auto before = proxy.read32(address);
+        const NctlRmw rmw{address, before};
+        if (proxy.failed() || invalid_phy_read(before))
+            return check_mac_phy_bus(proxy, "nctl-preinit-read", error, BusProbes::Rf, false, rmw);
+        const auto value = (before & ~setting.mask) | field(setting.value, setting.mask);
+        const bool wrote = proxy.write32(address, value);
+        if (!check_mac_phy_bus(proxy, "nctl-preinit-write", error, BusProbes::Rf, wrote, rmw))
             return false;
-        }
     }
-    constexpr uint32_t cfg = phy + 0x8000, rw = phy + 0x8080;
-    if (proxy.write32(cfg, 8)) {
-        // Linux waits 10 us and repeats the check up to 10000 times.
-        // Use its 100 ms window for the slower proxy operations.
-        const auto deadline = std::chrono::steady_clock::now() + 100ms;
-        do {
-            if (!proxy.write32(rw, 4)) break;
-            std::this_thread::sleep_for(10us);
-            if (proxy.read32(rw) == 4 && !proxy.failed()) {
-                return rtw89::apply_bb_table(proxy, nctl.selected_entries, error);
-            }
-        } while (!proxy.failed() && std::chrono::steady_clock::now() < deadline);
+    // phy_be.c: rtw89_phy_preinit_rf_nctl_check_be. Require the readback
+    // before loading the calibration table or letting the radio start.
+    constexpr uint32_t cfg = R_BE_BBCLK + 0x8000, rw = R_BE_BBCLK + 0x8080;
+    constexpr uint32_t check = 4;
+    if (!proxy.write32(cfg, 8))
+        return check_mac_phy_bus(proxy, "nctl-check-config", error, BusProbes::Rf, false);
+    const auto deadline = std::chrono::steady_clock::now() + 100ms;
+    uint32_t value;
+    unsigned polls = 0;
+    do {
+        if (!proxy.write32(rw, check))
+            return check_mac_phy_bus(proxy, "nctl-check-write", error, BusProbes::Rf, false);
+        const auto settled = std::chrono::steady_clock::now() + 10us;
+        while (std::chrono::steady_clock::now() < settled) YieldProcessor();
+        value = proxy.read32(rw);
+        ++polls;
+        if (proxy.failed() || invalid_phy_read(value))
+            return check_mac_phy_bus(proxy, "nctl-check-read", error, BusProbes::Rf, false,
+                                     NctlRmw{rw, value});
+    } while (value != check && std::chrono::steady_clock::now() < deadline);
+    if (value != check) {
+        error = "RF NCTL readiness check timed out after " + std::to_string(polls) + " reads";
+        return check_mac_phy_bus(proxy, "nctl-check-timeout", error, BusProbes::Rf, false,
+                                 NctlRmw{rw, value});
     }
-    error = "RF NCTL register did not read back B_NCTL_CHECK";
-    return false;
+    const bool loaded = rtw89::apply_bb_table(proxy, nctl.selected_entries, error);
+    return check_mac_phy_bus(proxy, "nctl-table", error, BusProbes::Rf, loaded);
 }
 
 } // namespace
@@ -288,6 +470,12 @@ bool Rtw8922a::init_dma(std::string& error) {
         error = "DMA requires a completed eFuse stage and a fresh DMA session";
         return false;
     }
+    std::string link_power_warning;
+    if (!disable_pcie_link_power(proxy_, link_power_warning)) {
+        error = "could not disable endpoint PCIe ASPM L1, L1SS and CLKREQ";
+        return false;
+    }
+    if (!link_power_warning.empty()) log(link_power_warning);
     const auto close_ops = build_close_ops();
     if (!proxy_.set_close_ops(close_ops)) {
         error = "could not arm regproxy HAXI shutdown";
@@ -412,9 +600,15 @@ bool Rtw8922a::init_dma(std::string& error) {
     }
 
     const auto stopped = proxy_.read32(R_BE_HAXI_INIT_CFG1);
-    MemoryBarrier();
+    std::string ser_warning;
     if (proxy_.failed() || !setup_pcie_power(proxy_, cv_) ||
-        !proxy_.set32(R_BE_HCI_FUNC_EN, B_BE_HCI_TXDMA_EN | B_BE_HCI_RXDMA_EN) ||
+        !setup_pcie_ser(proxy_, cv_, ser_warning)) {
+        error = "could not configure RTL8922AE PCIe power and SER";
+        return false;
+    }
+    if (!ser_warning.empty()) log(ser_warning);
+    MemoryBarrier();
+    if (!proxy_.set32(R_BE_HCI_FUNC_EN, B_BE_HCI_TXDMA_EN | B_BE_HCI_RXDMA_EN) ||
         !proxy_.clear32(R_BE_HAXI_DMA_STOP1, B_BE_STOP_CH12) ||
         !update32(proxy_, R_BE_HAXI_MST_WDT_TIMEOUT_SEL_V1, B_BE_HAXI_MST_WDT_TIMEOUT_SEL_MASK, 4) ||
         !proxy_.write32(R_BE_HAXI_INIT_CFG1,
@@ -608,19 +802,192 @@ bool Rtw8922a::send_h2c(const rtw89::H2cCommand& command, std::string& error) {
 bool Rtw8922a::release_tx_rpp(const rtw89::RppInfo& rpp) {
     // pci.c correlates releases by DMA channel (from QSEL) and PCIe WP sequence.
     const auto ring_index = rtw89::tx_release_ring(rpp.qsel);
-    if (!ring_index || !tx_[*ring_index].releases.release(rpp.seq)) return false;
+    if (!ring_index) return false;
+    auto& ring = tx_[*ring_index];
+    if (!ring.releases.release(rpp.seq)) return false;
+    const auto bulk = ring.bulk[rpp.seq];
 
     ++tx_stats_.released;
     switch (rpp.tx_status) {
     case 0:
         ++tx_stats_.ok;
-        if (tx_[*ring_index].no_ack[rpp.seq]) ++tx_stats_.no_ack_ok;
+        if (ring.no_ack[rpp.seq]) ++tx_stats_.no_ack_ok;
         else ++tx_stats_.ack_requested_ok;
         break;
     case 1: ++tx_stats_.retry_fail; break;
     case 2: ++tx_stats_.lifetime_drop; break;
     case 3: ++tx_stats_.macid_drop; break;
     default: ++tx_stats_.other_fail; break;
+    }
+    if (bulk.generation) {
+        if (rpp.tx_status == 1) ++tx_stats_.bulk_retry_fail;
+        tx_stats_.bulk_vht_acked += bulk.vht && rpp.tx_status == 0;
+        tx_stats_.ampdu_acked += bulk.ampdu && rpp.tx_status == 0;
+        const auto previous_rate = bulk_rate_.rate();
+        bulk_rate_.note(bulk.generation, rpp.tx_status == 0);
+        tx_stats_.bulk_current_rate = bulk_rate_.rate();
+        tx_stats_.bulk_rate_upshifts += bulk_rate_.rate() > previous_rate;
+        tx_stats_.bulk_rate_fallbacks += bulk_rate_.rate() < previous_rate;
+    }
+    tx_stats_.amsdu_acked += bulk.amsdu && rpp.tx_status == 0;
+    return true;
+}
+
+void Rtw8922a::reset_bulk_rate() {
+    bulk_peer_.reset();
+    bulk_rate_.reset();
+    tx_stats_.bulk_current_rate = bulk_rate_.rate();
+}
+
+bool Rtw8922a::note_awdl_peer_rates(const rtw89::MacAddress& peer, bool ht_rates, uint8_t vht_streams,
+                                   uint8_t ampdu_density) {
+    auto entry = std::ranges::find(peer_rates_, peer, &PeerRates::address);
+    if (entry == peer_rates_.end()) {
+        entry = peer_rates_.begin() + next_peer_rates_;
+        next_peer_rates_ = (next_peer_rates_ + 1) % peer_rates_.size();
+    } else {
+        // Separate AWDL actions can advertise different capability TLVs.
+        ht_rates = ht_rates || entry->ht_rates;
+        vht_streams = std::max(vht_streams, entry->vht_streams);
+        ampdu_density = std::max(ampdu_density, entry->ampdu_density);
+        if (entry->ht_rates == ht_rates && entry->vht_streams == vht_streams &&
+            entry->ampdu_density == ampdu_density) return false;
+    }
+    *entry = {peer, ht_rates, vht_streams, ampdu_density};
+    if (bulk_peer_ == peer && channel_) {
+        bulk_rate_.set_peer_modes(ht_rates, channel_->width_mhz == 80 ? vht_streams : 0);
+        tx_stats_.bulk_current_rate = bulk_rate_.rate();
+    }
+    return true;
+}
+
+bool Rtw8922a::bulk_frame_candidate(std::span<const uint8_t> frame,
+                                    const rtw89::TxDescInfo& info) const {
+    return frame.size() >= 1000 && channel_->band == rtw89::Band::Ghz5 &&
+           info.ch_dma == static_cast<uint8_t>(rtw89::TxChannel::Ach0) &&
+           info.data_rate == rtw89::HwRateV1::Ofdm12 && !info.no_ack &&
+           (frame[1] & 3u) == 0 && bssid_ == rtw89::kAwdlBssid &&
+           std::memcmp(frame.data() + 10, mac_addr_.data(), mac_addr_.size()) == 0 &&
+           std::memcmp(frame.data() + 16, bssid_.data(), bssid_.size()) == 0;
+}
+
+bool Rtw8922a::begin_tx_ba(const rtw89::MacAddress& peer, uint16_t window, std::string& error) {
+    using namespace rtw89::mac;
+    if (!channel_ || channel_->width_mhz != 80 || !window || tx_ba_window_) {
+        error = "TX Block Ack requires an idle peer role on an AWDL 80 MHz channel";
+        return false;
+    }
+    const auto caps = std::ranges::find(peer_rates_, peer, &PeerRates::address);
+    if (caps == peer_rates_.end() || (!caps->ht_rates && !caps->vht_streams)) {
+        error = "the peer did not advertise a supported HT or VHT data rate";
+        return false;
+    }
+    if (!wait_for_tx_idle("TX Block Ack setup", error)) return false;
+    if (!ensure_ba_peer(peer, error)) return false;
+
+    const auto ampdu = build_ampdu_cmac_tbl_g7(kAwDlPeerMacId, window);
+    if (!send_h2c({1, 5, 0x11, ampdu, false, true}, error)) {
+        std::string cleanup_error;
+        if (!release_unused_ba_peer(cleanup_error)) error += "; peer role cleanup: " + cleanup_error;
+        return false;
+    }
+    tx_ba_density_ = caps->ampdu_density;
+    tx_ba_min_rate_ = caps->ht_rates ? rtw89::HwRateV1::HtMcs0 + awdl::kRateMcs[1] :
+                                      rtw89::HwRateV1::VhtNss1Mcs0;
+    tx_ba_window_ = std::min(window, kMaxAmpduInFlight);
+    return true;
+}
+
+bool Rtw8922a::ensure_ba_peer(const rtw89::MacAddress& peer, std::string& error) {
+    using namespace rtw89::mac;
+    if (!mac_phy_ready_ || !channel_ || channel_->band != rtw89::Band::Ghz5 ||
+        bssid_ != rtw89::kAwdlBssid || (peer[0] & 1u) || peer == mac_addr_) {
+        error = "Block Ack requires a unicast AWDL peer on 5 GHz";
+        return false;
+    }
+    // TX and RX agreements for one peer use the same address CAM and MACID.
+    if (ba_peer_) {
+        if (ba_peer_ready_ && *ba_peer_ == peer) return true;
+        error = "the firmware Block Ack peer role is already occupied";
+        return false;
+    }
+
+    const auto pause = build_macid_pause_sleep_h2c(kAwDlPeerMacId, false);
+    const auto role = build_role_maintain_h2c(kAwDlPeerMacId, false, NetType::AdHoc);
+    const auto cmac = build_default_cmac_tbl_g7(kAwDlPeerMacId, true);
+    const auto dmac = build_default_dmac_tbl_v2(kAwDlPeerMacId);
+    const auto join = build_join_info_v1_h2c(kAwDlPeerMacId, false, NetType::AdHoc);
+    const auto cam = build_peer_addr_cam_v0_h2c(mac_addr_, peer, bssid_, true);
+    if (!send_h2c({1, 9, 0x28, pause, true, false}, error) ||
+        !send_h2c({1, 8, 4, role, false, true}, error)) return false;
+    ba_peer_ = peer;
+    if (!send_h2c({1, 5, 0x11, cmac, false, true}, error) ||
+        !send_h2c({1, 5, 0x0c, dmac, false, false}, error) ||
+        !send_h2c({1, 8, 0, join, false, true}, error) ||
+        !send_h2c({1, 6, 0, cam, false, true}, error)) {
+        std::string cleanup_error;
+        if (!release_unused_ba_peer(cleanup_error)) error += "; peer role cleanup: " + cleanup_error;
+        return false;
+    }
+    ba_peer_ready_ = true;
+    return true;
+}
+
+bool Rtw8922a::release_unused_ba_peer(std::string& error) {
+    using namespace rtw89::mac;
+    if (!ba_peer_ || tx_ba_window_ || std::ranges::any_of(rx_ba_tids_, [](bool active) { return active; }))
+        return true;
+    ba_peer_ready_ = false;
+
+    const auto join = build_join_info_v1_h2c(kAwDlPeerMacId, true, NetType::AdHoc);
+    const auto cam = build_peer_addr_cam_v0_h2c(mac_addr_, *ba_peer_, bssid_, false);
+    const auto role = build_role_maintain_h2c(kAwDlPeerMacId, true, NetType::AdHoc);
+    if (!send_h2c({1, 8, 0, join, false, true}, error) ||
+        !send_h2c({1, 6, 0, cam, false, true}, error) ||
+        !send_h2c({1, 8, 4, role, false, true}, error)) return false;
+    ba_peer_.reset();
+    return true;
+}
+
+bool Rtw8922a::end_tx_ba(std::string& error) {
+    if (tx_ba_window_) {
+        if (!wait_for_tx_idle("TX Block Ack teardown", error)) return false;
+        tx_ba_window_ = 0;
+    }
+    return release_unused_ba_peer(error);
+}
+
+bool Rtw8922a::begin_rx_ba(const rtw89::MacAddress& peer, uint8_t tid, uint16_t ssn,
+                           uint16_t window, std::string& error) {
+    if (tid >= rx_ba_tids_.size() || !window || window > 64 || ssn >= 4096) {
+        error = "unsupported RX Block Ack parameters";
+        return false;
+    }
+    if (!ensure_ba_peer(peer, error)) return false;
+    const auto cam = rtw89::mac::build_rx_ba_cam_v1(
+        kAwDlPeerMacId, kFirstStaticBaCamEntry + tid, tid, ssn, window, true);
+    if (!send_h2c({1, 0x0c, 1, cam, false, true}, error)) {
+        std::string cleanup_error;
+        if (!release_unused_ba_peer(cleanup_error)) error += "; peer role cleanup: " + cleanup_error;
+        return false;
+    }
+    rx_ba_tids_[tid] = true;
+    return true;
+}
+
+bool Rtw8922a::end_rx_ba(uint8_t tid, std::string& error) {
+    if (tid >= rx_ba_tids_.size() || !rx_ba_tids_[tid]) return true;
+    const auto cam = rtw89::mac::build_rx_ba_cam_v1(
+        kAwDlPeerMacId, kFirstStaticBaCamEntry + tid, tid, 0, 0, false);
+    if (!send_h2c({1, 0x0c, 1, cam, false, true}, error)) return false;
+    rx_ba_tids_[tid] = false;
+    return release_unused_ba_peer(error);
+}
+
+bool Rtw8922a::end_all_ba(std::string& error) {
+    if (!end_tx_ba(error)) return false;
+    for (uint8_t tid = 0; tid < rx_ba_tids_.size(); ++tid) {
+        if (!end_rx_ba(tid, error)) return false;
     }
     return true;
 }
@@ -834,37 +1201,66 @@ bool Rtw8922a::start_mac_phy(std::string& error) {
     const rtw89::SendH2c send = [this](const rtw89::H2cCommand& cmd, std::string& detail) {
         return send_h2c(cmd, detail);
     };
-    // mac.c: rtw89_mac_init and rtw89_mac_feat_init. The disabled MAC log
-    // command was already acknowledged during firmware bring-up.
-    if (!rtw89::mac::mac_enable_bb_rf(proxy_, error) ||
-        !rtw89::mac::sys_init_be(proxy_, error) ||
-        !rtw89::mac::trx_init_be(proxy_, cv_, error)) return false;
+    const auto mac_phy_started_at = std::chrono::steady_clock::now();
+    const auto checkpoint = [&](const char* stage, bool ok, BusProbes scope) {
+        if (check_mac_phy_bus(proxy_, stage, error, scope, ok)) return true;
+        const auto elapsed = std::chrono::steady_clock::now() - mac_phy_started_at;
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+        error += " mac_phy_elapsed_ms=" + std::to_string(elapsed_ms);
+        return false;
+    };
+    // BBCLK is programmed in bb_postinit. HWSI is first exercised by the
+    // RF tables. Check DMAC alone while those blocks are still coming up.
+    if (!checkpoint("mac-enable-bb-rf", rtw89::mac::mac_enable_bb_rf(proxy_, error), BusProbes::Dmac) ||
+        !checkpoint("sys-init", rtw89::mac::sys_init_be(proxy_, error), BusProbes::Dmac) ||
+        !checkpoint("trx-init", rtw89::mac::trx_init_be(proxy_, cv_, error), BusProbes::Dmac))
+        return false;
     constexpr std::array<uint8_t, 8> ofld{0x09, 0, 0, 0, 0x5e};
-    if (!rtw89::mac::mac_post_init_be(proxy_, error) ||
-        !send_h2c({1, 9, 0x14, ofld, false, true}, error)) return false;
+    if (!checkpoint("dmac-cmac0-haxi-post-init", rtw89::mac::mac_post_init_be(proxy_, error),
+                    BusProbes::Dmac) ||
+        !checkpoint("ofld-h2c", send_h2c({1, 9, 0x14, ofld, false, true}, error), BusProbes::Dmac))
+        return false;
     log("SCC DMAC/CMAC0 and HAXI post-init ready");
 
     // mac.h: rtw89_chip_reset_bb_rf is a no-op on BE. Phase 1 ran
     // rtw8922a_bb_preinit before BBMCU0 firmware download.
     const auto* bb = tables.selected_element(rtw89::ElmId::BbReg);
-    if (!rtw89::apply_bb_table(proxy_, bb->selected_entries, error) ||
-        !rtw89::apply_bb_table(proxy_, bb_gain_.direct_writes, error) ||
-        !rtw89::bb_postinit(proxy_, error)) return false;
+    if (!checkpoint("bb-table", rtw89::apply_bb_table(proxy_, bb->selected_entries, error),
+                    BusProbes::Dmac) ||
+        !checkpoint("bb-table-gain", rtw89::apply_bb_table(proxy_, bb_gain_.direct_writes, error),
+                    BusProbes::Dmac) ||
+        !checkpoint("bb-post-init", rtw89::bb_postinit(proxy_, error), BusProbes::Bb)) return false;
     for (size_t index = 0; index < 2; ++index) {
-        if (!rtw89::apply_rf_table(proxy_, *tables.selected_radio(index), send, error)) return false;
+        const auto& table = *tables.selected_radio(index);
+        // The firmware determines load order independently of RF path number.
+        const auto stage = "rf-table-path" + std::to_string(table.metadata.rf_path);
+        if (!checkpoint(stage.c_str(), rtw89::apply_rf_table(proxy_, table, send, error),
+                        index == 0 ? BusProbes::Bb : BusProbes::Rf)) return false;
     }
-    if (!rtw89::initialize_coex(proxy_, rfe_type_, cv_, error) ||
-        !rtw89::bb_sethw(proxy_, error) || !rtw89::initialize_tx_power(proxy_, error) ||
-        !init_rfk_pll(proxy_, error) || !init_rf_nctl(proxy_, *nctl, error) ||
-        !rtw89::apply_power_trim(proxy_, phycap_, error) ||
-        !rtw89::configure_trx_paths(proxy_, error) ||
-        !rtw89::mac::configure_rx_reports(proxy_, true, error)) return false;
+    if (!checkpoint("coex", rtw89::initialize_coex(proxy_, rfe_type_, cv_, error), BusProbes::Rf) ||
+        !checkpoint("bb-sethw", rtw89::bb_sethw(proxy_, error), BusProbes::Rf)) return false;
+
+    std::ostringstream tx_power_baseline;
+    tx_power_baseline << "before TX-power setup";
+    const bool markers_read = append_bringup_markers(proxy_, tx_power_baseline);
+    log(tx_power_baseline.str());
+    if (!checkpoint("before-tx-power", markers_read, BusProbes::Rf) ||
+        !checkpoint("tx-power", rtw89::initialize_tx_power(proxy_, error), BusProbes::Rf)) return false;
+    log("CMAC0 TX-power setup complete");
+
+    if (!checkpoint("xtal-si-rfk-pll", init_rfk_pll(proxy_, error), BusProbes::Rf) ||
+        !init_rf_nctl(proxy_, *nctl, error) ||
+        !checkpoint("power-trim", rtw89::apply_power_trim(proxy_, phycap_, error), BusProbes::Rf) ||
+        !checkpoint("trx-paths", rtw89::configure_trx_paths(proxy_, error), BusProbes::Rf) ||
+        !checkpoint("rx-reports", rtw89::mac::configure_rx_reports(proxy_, true, error), BusProbes::Rf))
+        return false;
     // core.c: rtw89_get_default_chandef selects 2.4 GHz channel 1.
     constexpr auto initial = *rtw89::make_channel(rtw89::Band::Ghz2, 1, 1, 20);
     coex_started_ = true;
-    if (!rtw89::configure_coex_channel(proxy_, initial.band, rtw89::CoexUpdate::Channel, error))
-        return false;
-    if (!rtw89::calibrate_initial(proxy_, firmware_, rfe_type_, initial, send, error)) return false;
+    if (!checkpoint("coex-channel", rtw89::configure_coex_channel(proxy_, initial.band, rtw89::CoexUpdate::Channel,
+                                                                  error), BusProbes::Rf) ||
+        !checkpoint("initial-calibration", rtw89::calibrate_initial(proxy_, firmware_, rfe_type_, initial, send,
+                                                                    error), BusProbes::Rf)) return false;
     log("PHY0 BB, RF, NCTL and late RFK ready");
 
     // core.c: core_start initializes the BA CAM after late RFK. mac.c:
@@ -893,6 +1289,8 @@ bool Rtw8922a::start_mac_phy(std::string& error) {
 }
 
 bool Rtw8922a::wait_for_tx_idle(const char* operation, std::string& error) {
+    // HAXI can only complete descriptors that have been published.
+    if (!flush_tx(error)) return false;
     const auto tx_idle_deadline = std::chrono::steady_clock::now() + 250ms;
     while (!tx_idle()) {
         if (!drain_rx(nullptr, {}, {}, {}, error)) return false;
@@ -902,6 +1300,28 @@ bool Rtw8922a::wait_for_tx_idle(const char* operation, std::string& error) {
             return false;
         }
         std::this_thread::sleep_for(1ms);
+    }
+    return true;
+}
+
+bool Rtw8922a::publish_tx_ring(TxRing& ring, std::string& error) {
+    if (!ring.releases.unpublished()) return true;
+
+    // Like Linux rtw89's PCI TX queue, publish the prepared descriptors with
+    // a single producer-index write after their descriptors and payloads are visible.
+    MemoryBarrier();
+    if (!proxy_.write16(ring.index_reg, ring.releases.producer())) {
+        error = "could not advance HAXI TX producer index";
+        return false;
+    }
+    ring.releases.mark_published();
+    ++tx_stats_.producer_index_writes;
+    return true;
+}
+
+bool Rtw8922a::flush_tx(std::string& error) {
+    for (auto& ring : tx_) {
+        if (!publish_tx_ring(ring, error)) return false;
     }
     return true;
 }
@@ -955,7 +1375,7 @@ bool Rtw8922a::set_channel(rtw89::Band band, int primary, int center, int width_
         channel_->width_mhz == next->width_mhz && channel_->band == next->band) return true;
     rtw89::mac::TxPowerBeConfig power;
     if (!rtw89::mac::build_tx_power_be(firmware_, aid_, rfe_type_, *next, power, error, requested_regd_) ||
-        !wait_for_tx_idle("channel change", error)) return false;
+        !end_all_ba(error) || !wait_for_tx_idle("channel change", error)) return false;
     const bool band_changed = !channel_ || channel_->band != band;
     channel_.reset();
     const rtw89::SendH2c send = [this](const rtw89::H2cCommand& cmd, std::string& detail) {
@@ -977,6 +1397,9 @@ bool Rtw8922a::set_channel(rtw89::Band band, int primary, int center, int width_
     }
     if (!calibrated || !drain_rx(nullptr, {}, {}, {}, error)) return false;
     channel_ = next;
+    reset_bulk_rate();
+    peer_rates_ = {};
+    next_peer_rates_ = 0;
     active_regd_ = power.active_regd;
     next_coex_check_ = std::chrono::steady_clock::now() + 250ms;
     std::ostringstream tuned;
@@ -994,6 +1417,7 @@ bool Rtw8922a::set_mac_address(const rtw89::MacAddress& mac, std::string& error,
         error = "set_mac_address requires completed MAC/PHY init";
         return false;
     }
+    if (!end_all_ba(error) || !flush_tx(error)) return false;
     const auto filter = bssid == rtw89::kAwdlBssid ? rtw89::mac::RxFilter::Awdl
                                                 : rtw89::mac::RxFilter::Directed;
     const auto net_type = filter == rtw89::mac::RxFilter::Awdl ? rtw89::mac::NetType::AdHoc
@@ -1004,6 +1428,8 @@ bool Rtw8922a::set_mac_address(const rtw89::MacAddress& mac, std::string& error,
         !rtw89::mac::configure_receive_filter(proxy_, filter, error))
         return false;
     mac_addr_ = mac;
+    bssid_ = bssid;
+    reset_bulk_rate();
     return true;
 }
 
@@ -1072,18 +1498,33 @@ bool Rtw8922a::poll_tx(const C2hHandler& c2h, std::string& error) {
 
 Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t data_rate,
                                      uint8_t bw, bool no_ack, std::string& error, uint8_t gi_ltf,
-                                     uint16_t radiotap_len) {
+                                     uint16_t radiotap_len, TxPublish publish,
+                                     TxRatePolicy rate_policy) {
     if (!mac_phy_ready_ || !channel_) {
         error = "TX requires MAC/PHY init and a tuned channel";
         return TxResult::Failed;
     }
-    auto info = rtw89::build_tx_mpdu_desc(frame, data_rate, bw, no_ack, gi_ltf);
+    const bool aggregate = rate_policy == TxRatePolicy::AggregateBulk;
+    const bool amsdu = aggregate && frame.size() >= 26 && frame[24] == rtw89::kQosAmsduPresent;
+    auto info = rtw89::build_tx_mpdu_desc(frame, data_rate, bw, no_ack, gi_ltf, amsdu);
     if (!info || info->data_bw > channel_->bw ||
         (channel_->band == rtw89::Band::Ghz5 && data_rate < rtw89::HwRateV1::Ofdm6)) {
         error = "invalid 802.11 TX frame, rate, or bandwidth";
         return TxResult::InvalidFrame;
     }
-    auto& ring = tx_[info->ch_dma == static_cast<uint8_t>(rtw89::TxChannel::Ach0) ? 0 : 1];
+
+    const bool data_ring = info->ch_dma == static_cast<uint8_t>(rtw89::TxChannel::Ach0);
+    auto& ring = tx_[data_ring ? 0 : 1];
+    if (aggregate && (!tx_ba_window_ || !data_ring || info->no_ack || frame[0] != 0x88 ||
+                      (frame[24] != 0 && !amsdu) ||
+                      std::memcmp(frame.data() + 4, ba_peer_->data(), ba_peer_->size()) != 0)) {
+        error = "frame does not match the active TX Block Ack session";
+        return TxResult::InvalidFrame;
+    }
+    if (aggregate && ring.releases.pending() >= tx_ba_window_) return TxResult::Busy;
+    const bool deferred_data = data_ring && publish == TxPublish::BatchData;
+    // Publish earlier ACH0 data before submitting a CH8 management frame.
+    if (!data_ring && !publish_tx_ring(tx_[0], error)) return TxResult::Failed;
     const auto free_slot = ring.releases.next_slot();
     if (!free_slot) {
         ++tx_stats_.ring_full;
@@ -1096,6 +1537,30 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
         error = "TX frame exceeds DMA page";
         return TxResult::InvalidFrame;
     }
+    const bool bulk = rate_policy != TxRatePolicy::Fixed && bulk_frame_candidate(frame, *info);
+    if (bulk) {
+        rtw89::MacAddress peer{};
+        std::memcpy(peer.data(), frame.data() + 4, peer.size());
+        if (bulk_peer_ != peer) {
+            reset_bulk_rate();
+            bulk_peer_ = peer;
+            const auto caps = std::ranges::find(peer_rates_, peer, &PeerRates::address);
+            if (caps != peer_rates_.end())
+                bulk_rate_.set_peer_modes(caps->ht_rates, channel_->width_mhz == 80 ? caps->vht_streams : 0);
+        }
+        info->data_rate = info->data_retry_lowest_rate = bulk_rate_.rate();
+        if (bulk_rate_.vht()) info->data_bw = 2; // VHT80 spans the tuned 80 MHz block.
+    }
+    if (aggregate) {
+        if (info->data_rate < tx_ba_min_rate_) {
+            info->data_rate = info->data_retry_lowest_rate = tx_ba_min_rate_;
+            info->data_bw = tx_ba_min_rate_ >= rtw89::HwRateV1::VhtNss1Mcs0 ? 2 : 0;
+        }
+        info->mac_id = kAwDlPeerMacId;
+        info->agg_en = true;
+        info->ampdu_num = static_cast<uint8_t>(tx_ba_window_ - 1);
+        info->ampdu_density = tx_ba_density_;
+    }
     const auto& txwd_page = ring.txwd_pages[slot / txwd_slots_per_page];
     const size_t txwd_offset = (slot % txwd_slots_per_page) * txwd_slot_stride;
     auto txwd = std::span<uint8_t>(txwd_page.va + txwd_offset, txwd_slot_stride);
@@ -1107,12 +1572,12 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
         return TxResult::Failed;
     }
     std::memcpy(ring.descriptors.va + ring.releases.producer() * sizeof(*bd), &*bd, sizeof(*bd));
-    MemoryBarrier();
-
     ring.no_ack[slot] = info->no_ack;
+    const bool vht = info->data_rate >= rtw89::HwRateV1::VhtNss1Mcs0 &&
+                     info->data_rate < rtw89::HwRateV1::HeNss1Mcs0;
+    ring.bulk[slot] = bulk ? TxRing::BulkTx{bulk_rate_.generation(), vht, aggregate, amsdu} : TxRing::BulkTx{};
     ring.releases.commit(slot);
-    if (!proxy_.write16(ring.index_reg, ring.releases.producer())) {
-        error = "could not advance HAXI TX producer index";
+    if (!deferred_data && !publish_tx_ring(ring, error)) {
         return TxResult::Failed;
     }
     // The daemon supplies a nonzero radiotap length to opt into this bounded
@@ -1161,6 +1626,13 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
         }
     }
     ++tx_stats_.submitted;
+    tx_stats_.ampdu_submitted += aggregate;
+    tx_stats_.amsdu_submitted += amsdu;
+    if (bulk) {
+        ++tx_stats_.bulk_submitted;
+        tx_stats_.bulk_elevated_submitted += info->data_rate != rtw89::HwRateV1::Ofdm12;
+        tx_stats_.bulk_vht_submitted += vht;
+    }
     if (info->no_ack) ++tx_stats_.no_ack_submitted;
     else ++tx_stats_.ack_requested_submitted;
     return TxResult::Submitted;
@@ -1256,7 +1728,8 @@ bool Rtw8922a::log_tx_diagnostics(std::string_view sample, std::string& error) {
     const auto& rpq = rx_[1];
     line << " RPQ_next=" << rpq.cursor.next << " RPQ_expected_tag=" << rpq.cursor.tag
          << " pending_CH0=" << tx_[0].releases.pending() << " pending_CH8=" << tx_[1].releases.pending()
-         << " RXQ_TX_RPT=" << tx_stats_.rxq_tx_report << " RXQ_TX_REL_HOST=" << tx_stats_.rxq_tx_release;
+         << " RXQ_TX_RPT=" << tx_stats_.rxq_tx_report << " RXQ_TX_REL_HOST=" << tx_stats_.rxq_tx_release
+         << " TX_PRODUCER_WRITES=" << tx_stats_.producer_index_writes;
     MemoryBarrier();
     line << " RPQ_next_bd=0x" << std::hex << rtw89::read_le32(rpq.buffers[rpq.cursor.next].va);
     log(line.str());
@@ -1432,6 +1905,7 @@ bool Rtw8922a::close(std::string& error) {
     h2c_seq_ = cv_ = rfe_type_ = board_info_ = acv_ = 0;
     aid_ = 0;
     mac_addr_ = {};
+    bssid_ = rtw89::kAwdlBssid;
     rf_efuse_ = {};
     phycap_ = {};
     firmware_ = {};
@@ -1442,6 +1916,15 @@ bool Rtw8922a::close(std::string& error) {
     secure_selector_ = 0xffff;
     rx_ = {};
     tx_ = {};
+    bulk_peer_.reset();
+    bulk_rate_ = {};
+    peer_rates_ = {};
+    next_peer_rates_ = 0;
+    ba_peer_.reset();
+    ba_peer_ready_ = false;
+    rx_ba_tids_ = {};
+    tx_ba_window_ = 0;
+    tx_ba_density_ = 0;
     tx_stats_ = {};
     firmware_halt_reports_ = 0;
     return ok;

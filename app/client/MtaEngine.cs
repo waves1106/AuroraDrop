@@ -33,7 +33,7 @@ namespace NekoDrop;
 ///   - Includes a privacy-redacted BLE diagnostic scanner to collect Xiaomi / vivo / Honor
 ///     cross-ecosystem discovery fingerprints from community reports.
 /// </summary>
-public sealed class MtaEngine : IDisposable
+public sealed class MtaEngine : IShareProtocol
 {
     public const string PeerPrefix = "mta2:";
     public const string ReqPrefix = "mta:";
@@ -69,7 +69,7 @@ public sealed class MtaEngine : IDisposable
 
     readonly object _lock = new();
     string _deviceName = Environment.MachineName;
-    string _saveFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "nekodrop");
+    string _saveFolder = ReceiveFolders.Default;
     bool _enabled;
     bool _discoverable = true;
     bool _looking;
@@ -465,6 +465,16 @@ public sealed class MtaEngine : IDisposable
         {
             using var dev = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
             if (dev is null) { Say($"v1 probe {id}: no device"); return; }
+            // ColorOS / OnePlus (MTA v2) phones advertise both 0x3333 (v2) and 0x3331 (v1).
+            // If the device exposes GATT 0x9999 (MTA v2), do not emit a duplicate receive-only v1 peer.
+            if (_peers.Values.Any(p => !p.ReceiveOnly && p.Address == address))
+                return;
+            var v2Svc = await dev.GetGattServicesForUuidAsync(UuidSvc9999, BluetoothCacheMode.Uncached);
+            if (v2Svc.Status == GattCommunicationStatus.Success && v2Svc.Services.Count > 0)
+            {
+                Say($"v1 probe {id}: device also exposes GATT 0x9999 (MTA v2), skipping duplicate v1 peer");
+                return;
+            }
             var svc = await dev.GetGattServicesForUuidAsync(UuidSvcV1, BluetoothCacheMode.Uncached);
             if (svc.Status != GattCommunicationStatus.Success || svc.Services.Count == 0)
             {
@@ -585,6 +595,14 @@ public sealed class MtaEngine : IDisposable
 
     // ========================================================= BLE Receive
 
+    /// <summary>
+    /// OPPO Share reads the BLE name in our scan response as 6 characters of ID, one of
+    /// type and then the name to show, and drops anything shorter than 8 (#389). Windows
+    /// always puts the computer name there, so only renaming the PC helps.
+    /// </summary>
+    const int MinNameLength = 8;
+    internal static bool NameTooShort(string computerName) => computerName.Length < MinNameLength;
+
     async Task StartReceiverAsync()
     {
         lock (_lock)
@@ -693,6 +711,8 @@ public sealed class MtaEngine : IDisposable
             g8881.StartAdvertising(new GattServiceProviderAdvertisingParameters { IsConnectable = true, IsDiscoverable = true });
             await Task.Delay(300);
             Say($"BLE v2 receiver advertising (8881={g8881.AdvertisementStatus}, 9999={g9999.AdvertisementStatus})");
+            if (NameTooShort(Environment.MachineName))
+                Say($"the computer name has {Environment.MachineName.Length} characters; OPPO / OnePlus / realme phones ignore names under {MinNameLength} (#389)");
         }
         catch (Exception e)
         {
@@ -925,6 +945,20 @@ public sealed class MtaEngine : IDisposable
         }
     }
 
+    internal static Uri? TryBuildThumbnailUri(string host, int port, string? thumbPath)
+    {
+        if (string.IsNullOrEmpty(host) || port is <= 0 or > 65535 || string.IsNullOrEmpty(thumbPath)) return null;
+        if (!thumbPath.StartsWith('/') || thumbPath.StartsWith("//", StringComparison.Ordinal)) return null;
+        foreach (var ch in thumbPath)
+            if (ch is '@' or '\\' or '\r' or '\n' or '\0' || char.IsControl(ch)) return null;
+        if (!Uri.TryCreate($"https://{host}:{port}", UriKind.Absolute, out var baseUri)) return null;
+        if (!Uri.TryCreate(baseUri, thumbPath, out var fullUri)) return null;
+        if (!string.Equals(fullUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.Equals(fullUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase)) return null;
+        if (fullUri.Port != baseUri.Port || !string.IsNullOrEmpty(fullUri.UserInfo)) return null;
+        return fullUri;
+    }
+
     async Task RunReceiveTransferAsync(ReceiveSession session, string host, int port, UdpClient? udp, Task<double> bwTask, GattLocalCharacteristic? notifyChar)
     {
         var ct = session.Cts.Token;
@@ -1017,15 +1051,16 @@ public sealed class MtaEngine : IDisposable
                 {
                     SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true },
                     ConnectCallback = FastConnectCallback,
+                    AllowAutoRedirect = false,
                 };
                 using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-                if (!string.IsNullOrEmpty(thumbPath))
+                if (TryBuildThumbnailUri(host, port, thumbPath) is { } thumbUri)
                 {
                     try
                     {
                         using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         tCts.CancelAfter(TimeSpan.FromSeconds(3));
-                        var tb = await http.GetByteArrayAsync($"https://{host}:{port}{thumbPath}", tCts.Token);
+                        var tb = await http.GetByteArrayAsync(thumbUri, tCts.Token);
                         if (tb.Length is > 0 and <= 2 * 1024 * 1024)
                             previewB64 = Convert.ToBase64String(tb);
                     }
@@ -1700,43 +1735,8 @@ public sealed class MtaEngine : IDisposable
         return b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168);
     }
 
-    static string? PickLocalIpv4(string? peerHint)
-    {
-        var candidates = new List<(IPAddress Addr, IPAddress Mask, bool Prefer)>();
-        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (nic.OperationalStatus != OperationalStatus.Up) continue;
-            if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-            var desc = nic.Description;
-            if (desc.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
-                desc.Contains("VMware", StringComparison.OrdinalIgnoreCase) ||
-                desc.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase) ||
-                desc.Contains("WSL", StringComparison.OrdinalIgnoreCase)) continue;
-            var hasGw = nic.GetIPProperties().GatewayAddresses.Any(g =>
-                g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
-            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
-            {
-                if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                var b = ua.Address.GetAddressBytes();
-                if (b[0] == 169 && b[1] == 254) continue;
-                if (!IsPrivateIpv4(ua.Address.ToString())) continue;
-                candidates.Add((ua.Address, ua.IPv4Mask, hasGw || nic.Name == "nekodrop"));
-            }
-        }
-        if (peerHint is not null && IPAddress.TryParse(peerHint, out var peerIp))
-        {
-            var pb = peerIp.GetAddressBytes();
-            foreach (var (addr, mask, _) in candidates.OrderByDescending(x => x.Prefer))
-            {
-                var ab = addr.GetAddressBytes();
-                var mb = mask.GetAddressBytes();
-                if ((ab[0] & mb[0]) == (pb[0] & mb[0]) && (ab[1] & mb[1]) == (pb[1] & mb[1]) &&
-                    (ab[2] & mb[2]) == (pb[2] & mb[2]) && (ab[3] & mb[3]) == (pb[3] & mb[3]))
-                    return addr.ToString();
-            }
-        }
-        return candidates.OrderByDescending(x => x.Prefer).FirstOrDefault().Addr?.ToString();
-    }
+    // Hyper-V external switches and overlay VPNs are handled there (#407).
+    static string? PickLocalIpv4(string? peerHint) => LanAddress.PickIpv4(peerHint);
 
     static async ValueTask<Stream> FastConnectCallback(SocketsHttpConnectionContext ctx, CancellationToken ct)
     {
@@ -1824,13 +1824,6 @@ public sealed class MtaEngine : IDisposable
         return "*/*";
     }
 
-    static string SanitizeFileName(string name)
-    {
-        var leaf = Path.GetFileName(name.Replace('/', Path.DirectorySeparatorChar));
-        foreach (var bad in Path.GetInvalidFileNameChars()) leaf = leaf.Replace(bad, '_');
-        return string.IsNullOrWhiteSpace(leaf) || leaf is "." or ".." ? "file" : leaf;
-    }
-
     static string PublishZipEntry(string part, string dir, string name, CancellationToken ct)
     {
         var stem = Path.GetFileNameWithoutExtension(name);
@@ -1868,7 +1861,7 @@ public sealed class MtaEngine : IDisposable
                 await write(output);
                 if (output.Length != size) throw new EndOfStreamException("Incomplete ZIP entry");
             }
-            return PublishZipEntry(part, dir, SanitizeFileName(name), ct);
+            return PublishZipEntry(part, dir, IncomingFileName.Sanitize(name), ct);
         }
         catch
         {
