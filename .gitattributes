@@ -4,6 +4,8 @@
 *.dll binary
 *.exe binary
 *.zip binary
+# A multiline Windows command is embedded verbatim in the managed service.
+/app/service/TapMac.cs text eol=crlf
 
 # Production source exports omit archived reviews and retired account tooling.
 /app/client/AppleId.cs export-ignore

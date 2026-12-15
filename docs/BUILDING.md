@@ -1,6 +1,6 @@
 # Build the v1.1.0 desktop projects
 
-Use a clean checkout of tag `v1.1.0` or the release source ZIP. Work in a new, user-owned build directory. These steps compile developer binaries and run offline checks. Keep them separate from installed applications.
+Use a clean checkout of tag `v1.1.0` or the release source ZIP. Preserve the Git line-ending rules. TapMac.cs embeds a multiline Windows command whose line endings affect the compiled service hash. Work in a new, user-owned build directory. These steps compile developer binaries and run offline checks. Keep them separate from installed applications.
 
 ## Requirements
 
